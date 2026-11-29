@@ -244,6 +244,7 @@ enum PreviewRenderer {
 
     /// 放进一个离屏窗口里渲染，开关、分段控件这些 AppKit 控件也能画出来
     static func renderInWindow<V: View>(_ view: V, dark: Bool) -> Data? {
+        OfficialTabs.rendersOffscreen = true
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let host = NSHostingView(rootView: view.frame(width: 340).background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = appearance

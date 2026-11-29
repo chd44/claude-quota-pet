@@ -541,10 +541,13 @@ struct OfficialTabs: View {
 
     private static let space = "OfficialTabs"
 
+    /// 渲染预览图时为 true：离屏截图拿不到玻璃后面的真实背景，暗色下玻璃会把文字压成黑色，预览改用毛玻璃版本
+    @MainActor static var rendersOffscreen = false
+
     var body: some View {
         // 液态玻璃接口只在 macOS 26 SDK（Swift 6.2 起）里有；更旧的工具链（比如 CI）只编毛玻璃版本
         #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !Self.rendersOffscreen {
             GlassEffectContainer(spacing: 4) {
                 track {
                     // 选中态：不带颜色的明亮玻璃（带主题色在暗色下会发褐）；浅色下用实白加柔和阴影，才和轨道分得开。
