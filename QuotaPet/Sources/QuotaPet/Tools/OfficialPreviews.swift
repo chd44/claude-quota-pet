@@ -115,14 +115,13 @@ enum OfficialPreviews {
     /// 合成的 Claude（CLI /usage 读数，带 30 分钟前的一次用来算速度）和 Codex（日志里带重置时间的读数）
     static func sampleUsage(now: Date) -> [UsageSnapshot] {
         let session = now.addingTimeInterval(2 * 3600 + 7 * 60), week = now.addingTimeInterval(4 * 86400 + 11 * 3600)
-        func reading(_ ago: TimeInterval, _ s: Double, _ w: Double, _ sonnet: Double) -> ClaudeUsageReading {
+        func reading(_ ago: TimeInterval, _ s: Double, _ w: Double) -> ClaudeUsageReading {
             ClaudeUsageReading(status: .available, windows: [
                 .init(kind: .session, usedPercent: s, resetsAt: session),
                 .init(kind: .week, usedPercent: w, resetsAt: week),
-                .init(kind: .weekModel("Sonnet only"), usedPercent: sonnet, resetsAt: week),
             ], checkedAt: now.addingTimeInterval(-ago))
         }
-        let claude = reading(4 * 60, 66, 41, 12).snapshot(now: now, history: [reading(34 * 60, 58, 40, 12)])
+        let claude = reading(4 * 60, 66, 41).snapshot(now: now, history: [reading(34 * 60, 58, 40)])
         let read = now.addingTimeInterval(-6 * 60)
         let codex = UsageSnapshot(provider: .codex, windows: [
             UsageWindow(id: "five_hour", title: UsageWindow.title(minutes: 300), duration: 5 * 3600, percent: 34, official: 34,
