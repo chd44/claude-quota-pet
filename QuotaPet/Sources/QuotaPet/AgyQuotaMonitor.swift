@@ -202,7 +202,7 @@ final class CLIQuotaMonitor<Reading: TimedReading> {
     }
 
     private func refreshIfDue() {
-        guard policy.begin(now: Date()) else { return }
+        guard wakeTask == nil, policy.begin(now: Date()) else { return }
         startQuery()
     }
 
@@ -215,6 +215,13 @@ final class CLIQuotaMonitor<Reading: TimedReading> {
         guard policy.beginManual(now: Date()) else { return false }
         startQuery()
         return true
+    }
+
+    /// First-use retries share the manual rate limit and wait for wake recovery.
+    @discardableResult
+    func refreshForSetup() -> Bool {
+        guard wakeTask == nil else { return false }
+        return refreshNow()
     }
 
     /// 检测到在用（比如 Claude Code 的对话文件有写入）：离上次读够久就读一次。返回是否开始读了
@@ -279,7 +286,7 @@ final class CLIQuotaMonitor<Reading: TimedReading> {
                 self.armTimer()
             } else {
                 // A cancelled process must finish before a new selection may read.
-                self.policy.finish()
+                self.policy.finishCancelled()
                 self.querying = false
                 self.refreshIfDue()
                 self.armTimer()
@@ -315,7 +322,7 @@ final class CLIQuotaMonitor<Reading: TimedReading> {
             onChange?()
             armTimer()
         } else {
-            policy.finish()
+            policy.finishCancelled()
             querying = false
             if policy.selected && !policy.sleeping { refreshIfDue() }
             onChange?()

@@ -13,8 +13,9 @@ let package = Package(
         .executableTarget(name: "QuotaPetLauncher", dependencies: ["QuotaPetCore"]),
         // 菜单栏 App 本体
         .executableTarget(name: "QuotaPet", dependencies: ["QuotaPetCore"]),
-        // 命令行工具里没有 XCTest / swift-testing，用一个可执行目标做自检：swift run QuotaPetChecks
+        // 核心逻辑保留可执行自检；下面的运行时 XCTest 需要完整 Xcode。
         .executableTarget(name: "QuotaPetChecks", dependencies: ["QuotaPetCore"]),
+        .testTarget(name: "QuotaPetRuntimeTests", dependencies: ["QuotaPet", "QuotaPetCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

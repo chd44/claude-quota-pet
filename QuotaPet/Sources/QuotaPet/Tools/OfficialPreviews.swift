@@ -23,6 +23,26 @@ enum OfficialPreviews {
             ("official-claude-empty", .claude, OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!, nil, "empty"),
         ]
         let usage = sampleUsage(now: now)
+        // First-use fixtures: do not inspect or change the local CLI, account, or preferences.
+        let setupStates: [(String, AgyQuotaReading, Bool)] = [
+            ("missing", .init(status: .unavailable, message: "未找到官方 agy CLI"), false),
+            ("login", .init(status: .signInRequired), false),
+            ("confirm", .init(status: .confirmationRequired), false),
+            ("retry", .init(status: .unknown, message: "官方额度查询超时或面板格式未识别"), false),
+            ("checking", .init(status: .unavailable), true),
+        ]
+        for language in Language.allCases {
+            L10n.language = language
+            for (name, setupReading, checking) in setupStates {
+                for dark in [false, true] {
+                    let view = OfficialOverviewView(entry: .antigravity, choice: .antigravity, artwork: artwork,
+                                                    reading: setupReading, querying: checking,
+                                                    canOpenAntigravity: true, agySetupWatching: true, fixedNow: now)
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
+                                          to: dir.appendingPathComponent("setup-\(name)-\(language.rawValue)\(dark ? "-dark" : "").png"))
+                }
+            }
+        }
         // 过期：上次 CLI 读数是 40 分钟前
         let staleClaude = ClaudeUsageReading(status: .available, windows: [.init(kind: .session, usedPercent: 40, resetsAt: nil)],
                                              checkedAt: now.addingTimeInterval(-40 * 60)).snapshot(now: now)
@@ -51,17 +71,26 @@ enum OfficialPreviews {
                 }
             }
         }
-        // 朋友没装 Claude Code：标题说原因，卡片说怎么办
+        // Claude first-use states use synthetic data, never the local account or CLI.
+        let claudeSetupStates: [(String, ClaudeUsageReading, Bool)] = [
+            ("missing", .init(status: .unavailable), false),
+            ("login", .init(status: .signInRequired), false),
+            ("confirm", .init(status: .confirmationRequired), false),
+            ("retry", .init(status: .unknown), false),
+            ("checking", .init(status: .unavailable), true),
+        ]
         for language in Language.allCases {
             L10n.language = language
-            let lang = language == .zhHans ? "" : "-\(language.rawValue)"
-            let missingNow = ClaudeUsageReading(status: .unavailable, message: ClaudeQuotaProbe.notFoundMessage)
-            for dark in [false, true] {
-                let view = OfficialOverviewView(entry: .claude, choice: OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!,
-                                                artwork: artwork, claudeStatus: missingNow.problem ?? "",
-                                                usage: [missingNow.snapshot(now: now)], canOpenAntigravity: true, fixedNow: now)
-                PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
-                                      to: dir.appendingPathComponent("official-claude-missing\(lang)\(dark ? "-dark" : "").png"))
+            for (name, setupReading, checking) in claudeSetupStates {
+                for dark in [false, true] {
+                    let view = OfficialOverviewView(entry: .claude, choice: OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!,
+                                                    artwork: artwork, claudeStatus: checking ? "" : setupReading.problem ?? "",
+                                                    usage: [setupReading.snapshot(now: now)], canOpenAntigravity: true,
+                                                    claudeReading: setupReading, claudeSetupWatching: true,
+                                                    refreshing: checking, fixedNow: now)
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
+                                          to: dir.appendingPathComponent("claude-setup-\(name)-\(language.rawValue)\(dark ? "-dark" : "").png"))
+                }
             }
         }
         // 有新版本、自动更新没成功时页脚上方的更新条（合成的版本号和地址，不联网）

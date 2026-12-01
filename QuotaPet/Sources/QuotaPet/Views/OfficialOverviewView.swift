@@ -25,6 +25,13 @@ struct OfficialOverviewView: View {
     /// Claude / Codex 桌面端开着没有
     var desktopRunning = false
     var canOpenAntigravity = false
+    var claudeReading: ClaudeUsageReading?
+    var claudeSetupWatching = false
+    var onClaudeInstallGuide: () -> Void = {}
+    var onClaudeCopyStart: () -> Void = {}
+    var agySetupWatching = false
+    var onAgyInstallGuide: () -> Void = {}
+    var onAgyCopyStart: () -> Void = {}
     var onSelect: (OfficialQuotaEntry) -> Void = { _ in }
     var onOpenOfficial: (OfficialQuotaEntry) -> Void = { _ in }
     var onOpenAntigravity: () -> Void = {}
@@ -119,7 +126,9 @@ struct OfficialOverviewView: View {
             switch entry {
             case .antigravity:
                 if agy.windows.isEmpty {
-                    AgyUnknownCard(status: agyStatus, querying: querying)
+                    AgyUnknownCard(status: agyStatus, querying: querying, reading: reading,
+                                   watching: agySetupWatching, now: now,
+                                   onInstallGuide: onAgyInstallGuide, onCopyStart: onAgyCopyStart, onRetry: onRefresh)
                     agyLinks  // 没读数时才把官方入口摆出来；有读数时在页脚
                 } else {
                     VStack(spacing: 10) {
@@ -136,6 +145,11 @@ struct OfficialOverviewView: View {
                     .saturation(stale ? 0 : 1)
                     .opacity(stale ? 0.55 : 1)
                     if !stale { NotesView(notes: snapshot.notes) }
+                } else if entry == .claude {
+                    ClaudeUnknownCard(reading: claudeReading, reason: snapshot?.notes.first,
+                                      querying: refreshing, watching: claudeSetupWatching, now: now,
+                                      onInstallGuide: onClaudeInstallGuide, onCopyStart: onClaudeCopyStart,
+                                      onRetry: onRefresh, onOpen: { onOpenOfficial(.claude) })
                 } else {
                     OfficialEntryCard(entry: entry, reason: snapshot?.notes.first) { onOpenOfficial(entry) }
                 }
@@ -423,7 +437,8 @@ struct OfficialOverviewView: View {
         let readAt: Date?
         switch entry {
         case .claude, .codex: readAt = snapshot?.officialAt
-        case .antigravity: readAt = reading?.checkedAt
+        case .antigravity:
+            readAt = AgySetupStage.resolve(reading: reading, querying: querying, now: now) == .ready ? reading?.checkedAt : nil
         }
         guard let readAt else {
             // 已经试过、没读到（比如没装命令行）：不说「等待读取」，免得和标题的原因对不上
@@ -526,6 +541,7 @@ struct OfficialTabs: View {
     var dimmed: Set<OfficialQuotaEntry> = []
     /// 正在用的几家（最近 10 分钟有动静）
     var active: Set<OfficialQuotaEntry> = []
+    var fixedEffectFrame: ActivityEffectFrame?
     var onSelect: (OfficialQuotaEntry) -> Void
     @Environment(\.colorScheme) private var colorScheme
     /// 各格在切换条里的位置（量出来的，名字长短不同时各格不一定一样宽）
@@ -666,10 +682,8 @@ struct OfficialTabs: View {
                 let on = entry == target
                 let percent = percents[entry] ?? nil
                 HStack(spacing: 5) {
-                        Circle().fill(Self.tint(entry)).frame(width: 6, height: 6)
-                            .opacity(on || active.contains(entry) ? 1 : 0.7)
-                            // 正在用：圆点外一圈同色光晕
-                            .background(Circle().fill(Self.tint(entry).opacity(active.contains(entry) ? 0.3 : 0)).frame(width: 12, height: 12))
+                        ActivityDot(color: Self.tint(entry), active: active.contains(entry), selected: on,
+                                    fixedFrame: fixedEffectFrame)
                             .help(active.contains(entry) ? tr("\(entry.serviceName) 正在用", "\(entry.serviceName) is in use") : "")
                         Text(entry.tabName)
                             .font(.system(size: 12, weight: on ? .semibold : .medium))
@@ -919,6 +933,32 @@ struct AgyWindowRow: View {
 struct AgyUnknownCard: View {
     var status: String
     var querying: Bool
+    var reading: AgyQuotaReading?
+    var watching = false
+    var now = Date()
+    var onInstallGuide: () -> Void = {}
+    var onCopyStart: () -> Void = {}
+    var onRetry: () -> Void = {}
+    @State private var copied = false
+
+    private var stage: AgySetupStage { .resolve(reading: reading, querying: querying, now: now) }
+
+    private var guidance: String {
+        switch stage {
+        case .install:
+            return tr("还需要安装官方 agy 命令行工具。仅安装 Antigravity 桌面端不够；请按官方指引安装，再在终端运行一次，完成初始化和登录。",
+                      "Install the official agy command-line tool; the desktop app alone is not enough. Follow the install guide, then run agy once in Terminal to finish setup and sign in.")
+        case .initialize:
+            return tr("已找到 agy。请复制启动命令，粘贴到终端运行，完成首次设置，并登录与 Antigravity 桌面端相同的账号。",
+                      "agy is installed. Copy the start command and run it in Terminal to finish setup and sign in with the same account as the desktop app.")
+        case .checking:
+            return tr("正在用官方 CLI 读取 /usage…", "Reading /usage with the official CLI…")
+        case .retry:
+            return tr("暂时未读到额度。可在终端启动 agy，再输入 /usage 检查；完成首次设置或登录后，重新检测即可。",
+                      "No quota reading yet. Start agy in Terminal and enter /usage to check. Finish any setup or sign-in prompts, then check again.")
+        case .ready: return ""
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -937,16 +977,113 @@ struct AgyUnknownCard: View {
             }
             UsageBar(percent: 0, official: 0, tint: .gray, pace: nil)
             Label {
-                Text(querying
-                     ? tr("正在用官方 CLI 读取 /usage…", "Reading /usage with the official CLI…")
-                     : tr("会自动重试（最长每 12 分钟一次）；也可以打开 Antigravity，在设置里查看用量。",
-                          "Retries automatically (up to every 12 minutes). You can also open Antigravity and check usage in Settings."))
+                Text(guidance)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "info.circle")
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
+            if stage == .retry {
+                let detail = reading?.message ?? ""
+                Text(detail.isEmpty ? status : detail)
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                CapsuleButton(title: tr("官方安装指引", "Install guide"), systemImage: "book", action: onInstallGuide)
+                CapsuleButton(title: copied ? tr("已复制", "Copied") : tr("复制启动命令", "Copy start command"),
+                              systemImage: "doc.on.doc", prominent: false) {
+                    onCopyStart()
+                    copied = true
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(watching
+                     ? tr("正在自动检测，完成后无需重启。", "Checking automatically; no restart needed.")
+                     : tr("安装、登录后点重新检测。", "After setup, check again."))
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(tr("重新检测", "Check again"), action: onRetry)
+                    .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    .disabled(querying)
+            }
+        }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// Claude 首次读取的下一步；正常额度卡片不受影响。
+struct ClaudeUnknownCard: View {
+    var reading: ClaudeUsageReading?
+    var reason: String?
+    var querying: Bool
+    var watching: Bool
+    var now: Date
+    var onInstallGuide: () -> Void
+    var onCopyStart: () -> Void
+    var onRetry: () -> Void
+    var onOpen: () -> Void
+    @State private var copied = false
+
+    private var stage: ClaudeSetupStage { .resolve(reading: reading, querying: querying, now: now) }
+
+    private var guidance: String {
+        switch stage {
+        case .install:
+            return tr("尚未找到可用的 Claude Code 命令行。请按官方指引安装，或先在 Claude 桌面端完成 Code 设置；再复制启动命令到终端，完成登录。",
+                      "No usable Claude Code CLI found. Follow the install guide, or finish Code setup in the desktop app. Then copy the start command into Terminal and sign in.")
+        case .initialize:
+            return tr("已找到 Claude Code。请复制启动命令，粘贴到终端运行，完成首次确认和登录；使用你要查看订阅额度的 Claude 账号。",
+                      "Claude Code is installed. Copy the start command into Terminal, finish setup and sign in with the Claude account whose subscription usage you want to view.")
+        case .checking:
+            return tr("正在用官方 Claude Code CLI 读取 /usage…", "Reading /usage with the official Claude Code CLI…")
+        case .retry:
+            return tr("暂时未读到额度。复制启动命令到终端运行，再输入 /usage 检查；完成设置或登录后，重新检测即可。",
+                      "No quota reading yet. Copy the start command into Terminal and enter /usage to check. Finish any setup or sign-in prompts, then check again.")
+        case .ready: return ""
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(tr("Claude 额度", "Claude usage"))
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                Spacer()
+                Text("–").font(.system(size: 22, weight: .semibold, design: .rounded)).foregroundStyle(.tertiary)
+            }
+            UsageBar(percent: 0, official: 0, tint: .gray, pace: nil)
+            Label(guidance, systemImage: "info.circle")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if stage == .retry, let detail = reason, !detail.isEmpty {
+                Text(detail).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                CapsuleButton(title: tr("官方安装指引", "Install guide"), systemImage: "book", action: onInstallGuide)
+                CapsuleButton(title: copied ? tr("已复制", "Copied") : tr("复制启动命令", "Copy start command"),
+                              systemImage: "doc.on.doc", prominent: false) {
+                    onCopyStart()
+                    copied = true
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(watching
+                     ? tr("正在自动检测，完成后无需重启。", "Checking automatically; no restart needed.")
+                     : tr("安装、登录后点重新检测。", "After setup, check again."))
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(tr("重新检测", "Check again"), action: onRetry)
+                    .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    .disabled(querying)
+            }
+            CapsuleButton(title: tr("在浏览器查看 Claude 用量", "View Claude usage in browser"),
+                          systemImage: "arrow.up.right.square", prominent: false, action: onOpen)
         }
         .padding(11)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))

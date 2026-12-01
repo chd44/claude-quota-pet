@@ -15,8 +15,8 @@ struct ClaudeQuotaProbe: Sendable {
 
     /// 没找到命令行时卡片里的说明：缺什么、怎么办
     static var notFoundMessage: String {
-        tr("没找到官方 Claude Code 命令行。装好 Claude Code（或 Claude 桌面端）后，在终端运行一次 claude 并登录，这里会自动显示额度。",
-           "Couldn't find the official Claude Code command line. Install Claude Code (or the Claude desktop app), run claude once in Terminal and sign in, and your usage will show up here.")
+        tr("没找到可用的 Claude Code 命令行。请按官方指引安装，或先在 Claude 桌面端完成 Code 设置；再复制启动命令到终端，完成登录。",
+           "Couldn't find a usable Claude Code CLI. Follow the install guide, or finish Code setup in the desktop app. Then copy the start command into Terminal and sign in.")
     }
 
     static func binary() -> URL? {

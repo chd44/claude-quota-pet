@@ -231,7 +231,9 @@ public final class ActivityLedger: @unchecked Sendable {
     private var watchingSince: Date?
     /// 最近一次 applyFinding / observeFinding 里，有没有会话文件（不算 history.jsonl 这类开始记录文件）的真实写入。
     /// QuotaPet 自己查额度时 CLI 只会动开始记录文件：它不能当成「这家确实在用」的证据（只在账本所在的线程上读）
-    public private(set) var lastFindingHadSessionWrite = false
+    public var lastFindingHadSessionWrite: Bool { lastSessionFinding != nil }
+    /// Preserve the real session timing separately from history writes in the same batch.
+    public private(set) var lastSessionFinding: ActivityFinding?
 
     public init(source: ActivitySource, window: TimeInterval,
                 stamp: ((String) -> FileStamp?)? = nil, list: ((URL) -> [String])? = nil) {
@@ -350,7 +352,7 @@ public final class ActivityLedger: @unchecked Sendable {
         // 早于 window 的开始记录（history.jsonl 第一次见到、或内容变了）：不算「现在在用」，
         // 但这一家在这次核对里确实在用时，它就是这家最近一次主动开始
         var lateStarts: [Date] = []
-        var sessionWrite = false
+        var sessions: [ActivityFinding] = []
         let found = ActivityFinding.merge(scan.entries.map { entry in
             guard !updatedSince(entry.key, scan.epoch) else { return nil }
             let changed = entry.startFile && (known[entry.key].map { entry.stamp.contentDiffers(from: $0.stamp) } ?? true)
@@ -360,10 +362,10 @@ public final class ActivityLedger: @unchecked Sendable {
                entry.stamp.modified >= now.addingTimeInterval(-Self.startLookback) {
                 lateStarts.append(entry.stamp.modified)
             }
-            if result != nil, !entry.startFile { sessionWrite = true }
+            if let result, !entry.startFile { sessions.append(result) }
             return result
         })
-        lastFindingHadSessionWrite = sessionWrite
+        lastSessionFinding = ActivityFinding.merge(sessions)
         guard var found else { return nil }
         if let late = lateStarts.max(), found.start.map({ late > $0 }) ?? true { found.start = late }
         return found
@@ -398,16 +400,16 @@ public final class ActivityLedger: @unchecked Sendable {
     /// 核对这几个文件事件（带着事件标志）：最近一次真实写入，以及其中的「主动开始」
     public func observeFinding(_ files: [FileEvent], now: Date) -> ActivityFinding? {
         let current = files.map { ($0, stamp($0.path)) }
-        var sessionWrite = false
+        var sessions: [ActivityFinding] = []
         let found = ActivityFinding.merge(current.map { event, stamp in
             guard source.isSessionFile(event.path) else { return nil }
             let startFile = source.isStartFile(event.path)
             let result = check(key: comparablePath(event.path), path: event.path, current: stamp, flags: event.flags, now: now,
                                startFile: startFile, newCandidate: source.isNewSessionCandidate(event.path), live: true)
-            if result != nil, !startFile { sessionWrite = true }
+            if let result, !startFile { sessions.append(result) }
             return result
         })
-        lastFindingHadSessionWrite = sessionWrite
+        lastSessionFinding = ActivityFinding.merge(sessions)
         return found
     }
 
