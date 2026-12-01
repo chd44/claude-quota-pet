@@ -43,9 +43,12 @@ final class ActivityEffectDriver: ObservableObject {
     private var sleeping = false
     private var timer: Timer?
     private var observations: Set<AnyCancellable> = []
-    private var reducedMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Injected so tests do not depend on the host's Reduce Motion setting (CI runners may enable it).
+    private let shouldReduceMotion: () -> Bool
+    private var reducedMotion: Bool { shouldReduceMotion() }
 
-    init() {
+    init(reducedMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
+        shouldReduceMotion = reducedMotion
         let notifications = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
             notifications.publisher(for: name).sink { [weak self] _ in

@@ -31,8 +31,20 @@ final class ActivityEffectRenderingTests: XCTestCase {
         XCTAssertEqual(outsideLight, 0, "Do not draw contour light, shadows, or glow around the avatar")
     }
 
+    func testDriverPublishesOneStillFrameWithReduceMotion() async {
+        let driver = ActivityEffectDriver(reducedMotion: { true })
+        var publications = 0
+        driver.onFrame = { publications += 1 }
+        driver.setActive(true); driver.setVisible(true)
+        try? await Task.sleep(nanoseconds: 220_000_000)
+        XCTAssertEqual(publications, 1, "Reduce Motion shows the glow without a breathing timer")
+        XCTAssertEqual(driver.frame.amount, 1)
+        XCTAssertFalse(driver.frame.animates)
+    }
+
     func testDriverStopsPublishingWhenHiddenOrAfterDeactivation() async {
-        let driver = ActivityEffectDriver()
+        // Pin Reduce Motion off: with it on (as on some CI runners) the driver never starts its timer.
+        let driver = ActivityEffectDriver(reducedMotion: { false })
         var publications = 0
         driver.onFrame = { publications += 1 }
         driver.setActive(true); driver.setVisible(true)
