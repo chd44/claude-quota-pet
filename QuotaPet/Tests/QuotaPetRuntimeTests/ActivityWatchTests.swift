@@ -4,6 +4,14 @@ import QuotaPetCore
 
 @MainActor
 final class ActivityWatchTests: XCTestCase {
+    /// Polls on the main actor so delayed main-queue deliveries still arrive; gives up after `timeout`.
+    private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     private func fixture() throws -> URL {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("qpet-activity-\(UUID())")
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude/projects"), withIntermediateDirectories: true)
@@ -89,7 +97,10 @@ final class ActivityWatchTests: XCTestCase {
         try FileManager.default.createDirectory(at: session.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("synthetic old reply\n".utf8).write(to: session)
         let realWrite = Date().addingTimeInterval(-9 * 60)
-        try FileManager.default.setAttributes([.modificationDate: realWrite, .creationDate: realWrite.addingTimeInterval(-60)],
+        // Born inside the 10-minute window too. On a busy machine FSEvents may deliver these fixture writes
+        // after the watcher starts; a live first sighting of a session born before the window is only a
+        // baseline (ActivityLedger.check), and it then supersedes the startup scan, losing the activity.
+        try FileManager.default.setAttributes([.modificationDate: realWrite, .creationDate: realWrite.addingTimeInterval(-30)],
                                               ofItemAtPath: session.path)
         let scanned = expectation(description: "Mixed metadata scan")
         scanned.assertForOverFulfill = false
@@ -101,6 +112,10 @@ final class ActivityWatchTests: XCTestCase {
         watch.onActivity = { activity.append($0) }
         watch.start()
         await fulfillment(of: [scanned], timeout: 2)
+        // The scan result reaches the main actor some time after the background hook; on a busy machine
+        // (CI, or right after a build) that can take longer than a fixed sleep, so wait for it.
+        await waitUntil { !activity.isEmpty }
+        // Then give any (wrong) later activity from our own history a moment to show up before checking.
         try? await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertFalse(activity.isEmpty, "Keep the real session's activity")
         XCTAssertLessThanOrEqual(try XCTUnwrap(activity.max()), realWrite.addingTimeInterval(0.01),
