@@ -30,6 +30,10 @@ if arguments.contains("--dump") {
 }
 
 MainActor.assumeIsolated {
+    if let dir = value(after: "--render-activity-previews") {
+        ActivityEffectPreviews.render(to: URL(fileURLWithPath: dir))
+        exit(0)
+    }
     if let dir = value(after: "--render-previews") {
         PreviewRenderer.renderAll(to: URL(fileURLWithPath: dir))
         exit(0)

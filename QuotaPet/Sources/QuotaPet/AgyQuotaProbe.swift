@@ -12,8 +12,7 @@ struct AgyQuotaProbe: Sendable {
 
     private static func perform() async -> AgyQuotaReading {
         let fm = FileManager.default
-        let binary = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy")
-        guard fm.isExecutableFile(atPath: binary.path) else {
+        guard let binary = AgyCLILocator.locate() else {
             return .init(status: .unavailable, message: "未找到官方 agy CLI")
         }
         // A fixed empty workspace avoids creating a new trusted project each refresh.

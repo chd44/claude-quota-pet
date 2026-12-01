@@ -17,10 +17,13 @@ final class OfficialPanelState: ObservableObject {
     @Published var agyHistory: [AgyQuotaReading] = []
     /// 正在用官方 CLI 读 Claude
     @Published var claudeQuerying = false
+    @Published var claudeReading: ClaudeUsageReading?
+    @Published var claudeSetupWatching = false
     /// 正在用的几家（ActiveService.window 内有动静），切换条上的小圆点带光晕
     @Published var activeEntries: Set<OfficialQuotaEntry> = []
     @Published var querying = false
     @Published var agyStatus = ""
+    @Published var agySetupWatching = false
     /// Claude 没读到额度时的原因（ClaudeUsageReading.problem）；正在读或读到了时为空
     @Published var claudeStatus = ""
     @Published var runningApps: Set<String> = []
@@ -46,6 +49,10 @@ struct OfficialPanelRoot: View {
     var onOpenOfficial: (OfficialQuotaEntry) -> Void
     var onOpenAntigravity: () -> Void
     var onShellSetup: () -> Void
+    var onAgyInstallGuide: () -> Void = {}
+    var onAgyCopyStart: () -> Void = {}
+    var onClaudeInstallGuide: () -> Void = {}
+    var onClaudeCopyStart: () -> Void = {}
     var onRefresh: (OfficialQuotaEntry) -> Void
     var onUpdate: () -> Void = {}
     /// 页面的自然高度变了（换页签、换页面、读数更新）：外面平滑地把窗口调到这个高度
@@ -64,6 +71,10 @@ struct OfficialPanelRoot: View {
                                      usage: state.usage, activeEntries: state.activeEntries,
                                      desktopRunning: state.runningApps.contains(desktopID),
                                      canOpenAntigravity: canOpenAntigravity,
+                                     claudeReading: state.claudeReading, claudeSetupWatching: state.claudeSetupWatching,
+                                     onClaudeInstallGuide: onClaudeInstallGuide, onClaudeCopyStart: onClaudeCopyStart,
+                                     agySetupWatching: state.agySetupWatching,
+                                     onAgyInstallGuide: onAgyInstallGuide, onAgyCopyStart: onAgyCopyStart,
                                      onSelect: onSelect, onOpenOfficial: onOpenOfficial, onOpenAntigravity: onOpenAntigravity,
                                      refreshing: entry == .claude ? state.claudeQuerying : entry == .antigravity ? state.querying : false,
                                      manualRefreshing: state.manualRefreshing.contains(entry),
@@ -128,6 +139,12 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     private var subscriptions: Set<AnyCancellable> = []
     private var menuTracking = false
     private var revealPending = false
+    private var agySetupPolicy = CLISetupRetryPolicy()
+    private var agySetupTimer: Timer?
+    private var automaticAgySetupWatchStarted = false
+    private var claudeSetupPolicy = CLISetupRetryPolicy()
+    private var claudeSetupTimer: Timer?
+    private var automaticClaudeSetupWatchStarted = false
     private let antigravityURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity")
     private lazy var updater = AppUpdater(settings: settings, state: state)
 
@@ -175,6 +192,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         if settings.allowsSystemActions {
             updater.onChange = { [weak self] in self?.rebuild() }
             updater.prepareExit = { [weak self] in
+                self?.agySetupTimer?.invalidate()
+                self?.claudeSetupTimer?.invalidate()
                 self?.agyMonitor.stop()
                 self?.claudeMonitor.stop()
             }
@@ -287,6 +306,16 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                           onOpenOfficial: { [weak self] entry in self?.open(entry.url) },
                           onOpenAntigravity: { [weak self] in self?.launchAntigravity() },
                           onShellSetup: { [weak self] in self?.shellSetup() },
+                          onAgyInstallGuide: { [weak self] in
+                              self?.startAgySetupWatch()
+                              self?.open(AgyCLILocator.installationGuide)
+                          },
+                          onAgyCopyStart: { [weak self] in self?.copyAgyStart() },
+                          onClaudeInstallGuide: { [weak self] in
+                              self?.startClaudeSetupWatch()
+                              self?.open(ClaudeSetupCommand.installationGuide)
+                          },
+                          onClaudeCopyStart: { [weak self] in self?.copyClaudeStart() },
                           onRefresh: { [weak self] entry in self?.refresh(entry) },
                           onUpdate: { [weak self] in self?.updater.install() },
                           onHeight: { [weak self] height in self?.setPanelHeight(height) },
@@ -406,6 +435,13 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         state.agyHistory = agyMonitor.history
         state.querying = agyMonitor.querying
         state.agyStatus = agyMonitor.summary
+        let stage = AgySetupStage.resolve(reading: state.reading, querying: state.querying, now: Date())
+        if stage == .ready {
+            checkAgySetup()
+        } else if !automaticAgySetupWatchStarted, stage == .install || stage == .initialize {
+            automaticAgySetupWatchStarted = true
+            startAgySetupWatch()
+        }
         finishRefresh(.antigravity, agyMonitor)
         updateUsage()
     }
@@ -417,6 +453,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         state.usage = (usageStore?.snapshots ?? []).filter { $0.provider == .codex }
             + [claudeSnapshot(now: now)]
         state.claudeQuerying = claudeMonitor.querying
+        state.claudeReading = claudeMonitor.reading
         state.claudeStatus = claudeMonitor.querying ? "" : claudeMonitor.reading?.problem ?? ""
         // Codex 每轮对话都会在日志里记一条用量：最近那条的时间就是它最近一次在用（不管有没有带总额度）
         let codex = state.usage.first(where: { $0.provider == .codex })
@@ -653,6 +690,13 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         }
         claudeActivity.recheckPendingStarts()  // 查询结束了：挂起的提示词写入现在能判是不是自己的
         finishRefresh(.claude, claudeMonitor)
+        let stage = ClaudeSetupStage.resolve(reading: claudeMonitor.reading, querying: claudeMonitor.querying, now: Date())
+        if stage == .ready {
+            checkClaudeSetup()
+        } else if !automaticClaudeSetupWatchStarted, stage == .install || stage == .initialize {
+            automaticClaudeSetupWatchStarted = true
+            startClaudeSetupWatch()
+        }
         updateUsage()
     }
 
@@ -717,6 +761,14 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
 
     /// 刷新按钮：Claude / agy 马上用官方 CLI 重读（两次之间至少 30 秒），Codex 重读本机日志
     private func refresh(_ entry: OfficialQuotaEntry) {
+        if entry == .antigravity, !agySetupPolicy.watching,
+           AgySetupStage.resolve(reading: agyMonitor.reading, querying: agyMonitor.querying, now: Date()) != .ready {
+            startAgySetupWatch()
+        }
+        if entry == .claude, !claudeSetupPolicy.watching,
+           ClaudeSetupStage.resolve(reading: claudeMonitor.reading, querying: claudeMonitor.querying, now: Date()) != .ready {
+            startClaudeSetupWatch()
+        }
         switch entry {
         case .claude: manualRefresh(.claude, claudeMonitor)
         case .antigravity: manualRefresh(.antigravity, agyMonitor)
@@ -800,6 +852,84 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         launchAntigravity()
     }
 
+    /// During first-use setup, only check local executable presence every five seconds.
+    /// Actual /usage requests retain the monitor's concurrency and 30-second rate limit.
+    private func startAgySetupWatch() {
+        guard settings.allowsSystemActions else { return }
+        agySetupPolicy.start(now: Date())
+        state.agySetupWatching = true
+        agySetupTimer?.invalidate()
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.checkAgySetup() }
+        }
+        agySetupTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        checkAgySetup()
+    }
+
+    private func checkAgySetup() {
+        let now = Date()
+        let usable = AgySetupStage.resolve(reading: agyMonitor.reading, querying: agyMonitor.querying, now: now) == .ready
+        switch agySetupPolicy.step(now: now, hasCLI: AgyCLILocator.locate() != nil,
+                                  querying: agyMonitor.querying, sleeping: agyMonitor.isSleeping, usable: usable) {
+        case .wait: break
+        case .retry: agyMonitor.refreshForSetup()
+        case .finished:
+            agySetupTimer?.invalidate()
+            agySetupTimer = nil
+            state.agySetupWatching = false
+        }
+    }
+
+    private func copyAgyStart() {
+        guard settings.allowsSystemActions else { return }
+        let binary = AgyCLILocator.locate()
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy")
+        let command = "'" + binary.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        startAgySetupWatch()
+    }
+
+    private func startClaudeSetupWatch() {
+        guard settings.allowsSystemActions else { return }
+        claudeSetupPolicy.start(now: Date())
+        state.claudeSetupWatching = true
+        claudeSetupTimer?.invalidate()
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.checkClaudeSetup() }
+        }
+        claudeSetupTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        checkClaudeSetup()
+    }
+
+    private func checkClaudeSetup() {
+        guard claudeSetupPolicy.watching else { return }
+        let now = Date()
+        let usable = ClaudeSetupStage.resolve(reading: claudeMonitor.reading, querying: claudeMonitor.querying, now: now) == .ready
+        switch claudeSetupPolicy.step(now: now, hasCLI: ClaudeQuotaProbe.binary() != nil,
+                                     querying: claudeMonitor.querying, sleeping: claudeMonitor.isSleeping, usable: usable) {
+        case .wait: break
+        case .retry: claudeMonitor.refreshForSetup()
+        case .finished:
+            claudeSetupTimer?.invalidate()
+            claudeSetupTimer = nil
+            state.claudeSetupWatching = false
+        }
+    }
+
+    private func copyClaudeStart() {
+        guard settings.allowsSystemActions else { return }
+        let command = ClaudeSetupCommand.start(binary: ClaudeQuotaProbe.binary(),
+                                               home: FileManager.default.homeDirectoryForCurrentUser)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        startClaudeSetupWatch()
+    }
+
     private func launchAntigravity() {
         guard let url = antigravityURL else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
@@ -860,6 +990,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     }
 
     @objc private func quit() {
+        agySetupTimer?.invalidate()
+        claudeSetupTimer?.invalidate()
         agyMonitor.stop()
         claudeMonitor.stop()
         settings.pauseDesktopAutoLaunch()
@@ -906,7 +1038,8 @@ enum MenuBarLayout {
     static func image(pet: NSImage, text: String?, color: NSColor?, width: CGFloat) -> NSImage {
         let height: CGFloat = 22
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
-            pet.draw(in: NSRect(x: inset, y: 0, width: petSize, height: petSize))
+            let petRect = NSRect(x: inset, y: 0, width: petSize, height: petSize)
+            pet.draw(in: petRect)
             if let text {
                 let room = width - inset - petSize - gap - inset
                 var label = styled(text, color: color ?? .labelColor, scale: 1)
@@ -961,6 +1094,8 @@ final class ActivityWatch {
     var startVerdict: (Date) -> StartVerdict = { _ in .user }
     /// 查询还没结束时挂起的主动开始，查询结束后再判
     private var pendingStarts: [Date] = []
+    /// A history-only write during our quota query is not user activity until ownership is resolved.
+    private var pendingActivity: Set<Date> = []
     /// 早于 window 的主动开始（QuotaPet 没运行时提交的提示词、发的消息）：不算「现在在用」。
     /// 这家这次运行里有会话写入时（启动时就在写，或之后才恢复写入）才算它最近一次主动开始：
     /// 那时它仍在 24 小时以内、又没有更晚的开始，就和运行中记下的开始一样（之后没有会话写入就一直不算）
@@ -990,6 +1125,9 @@ final class ActivityWatch {
 
     /// 查询结束后，把挂起的主动开始重新判一遍：是用户的就补报
     func recheckPendingStarts() {
+        let activity = pendingActivity
+        pendingActivity = []
+        for time in activity.sorted() { self.activity(ActivityFinding(time: time, start: time)) }
         let pending = pendingStarts
         pendingStarts = []
         for start in pending { route(start) }
@@ -1079,7 +1217,7 @@ final class ActivityWatch {
         }
         let parts = ledger.split(events)
         if let found = ledger.observeFinding(parts.files, now: Date()) {
-            activity(found, sessionWrite: ledger.lastFindingHadSessionWrite)
+            activity(found, sessionFinding: ledger.lastSessionFinding)
         }
         if parts.full {
             scan(ledger.source.scanTargets, transcripts: true)
@@ -1118,7 +1256,7 @@ final class ActivityWatch {
                     if lookback { self.offlineLookbackPending = false }
                     // 核对开始以后被实时事件更新过的文件，旧结果不会再记进去（ActivityLedger.applyFinding）
                     let finding = self.ledger.applyFinding(found, now: Date())
-                    let sessionWrite = self.ledger.lastFindingHadSessionWrite
+                    let sessionFinding = self.ledger.lastSessionFinding
                     if let userInput {
                         if userInput >= self.clock().addingTimeInterval(-self.ledger.window) {
                             self.activity(ActivityFinding(time: userInput, start: userInput))
@@ -1126,7 +1264,7 @@ final class ActivityWatch {
                             self.hold(userInput)  // 早于 window：不算「现在在用」，等有会话写入再算
                         }
                     }
-                    if let finding { self.activity(finding, sessionWrite: sessionWrite) }
+                    if let finding { self.activity(finding, sessionFinding: sessionFinding) }
                     // 这次按回看窗口找过：本来就是因为会话文件刚写过（可能已经被实时通知报过，这次核对没有新发现）
                     if lookback, finding == nil { self.releaseHeld(except: nil) }
                     if !self.pendingScan.isEmpty || self.pendingTranscripts {
@@ -1140,14 +1278,28 @@ final class ActivityWatch {
         }
     }
 
-    /// sessionWrite：其中有会话文件的真实写入（不只是开始记录文件）——挂着的离线开始这时才算；
+    /// sessionFinding：同批真实会话写入独立保留时间，不能让自己的 history 写入延长活跃窗口；
     /// agy 第一次有会话写入、还没按回看窗口找过步骤记录时，补找一次
-    private func activity(_ finding: ActivityFinding, sessionWrite: Bool = false) {
+    private func activity(_ finding: ActivityFinding, sessionFinding: ActivityFinding? = nil) {
         let time = finding.time
+        // A real conversation write still counts, even when the user's task overlaps our query.
+        // A history-only write may be our /usage command: never light up or schedule a refresh for it.
+        if sessionFinding?.time != time, finding.start == time {
+            switch startVerdict(time) {
+            case .own:
+                if let sessionFinding { activity(sessionFinding, sessionFinding: sessionFinding) }
+                return
+            case .undecided:
+                pendingActivity.insert(time)
+                if let sessionFinding { activity(sessionFinding, sessionFinding: sessionFinding) }
+                return
+            case .user: break
+            }
+        }
         onActivity(time)
-        if sessionWrite { releaseHeld(except: finding.start) }
+        if sessionFinding != nil { releaseHeld(except: finding.start) }
         if let start = finding.start { route(start) }
-        if sessionWrite, offlineLookbackPending, !ledger.source.transcriptRoots.isEmpty {
+        if sessionFinding != nil, offlineLookbackPending, !ledger.source.transcriptRoots.isEmpty {
             scan(ledger.source.scanTargets, transcripts: true)
         }
         // 同一次写入已经报过（重复通知、后台核对又碰到）：不再安排补读

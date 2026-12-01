@@ -121,6 +121,14 @@ public struct AgyRefreshPolicy: Sendable {
         }
     }
 
+    /// 睡眠或切换使查询作废：它没有得到可用结果，不能占用正常刷新间隔。
+    /// 保留失败计数，取消本身不算成功或失败；并发占位在旧查询真正结束后才释放。
+    public mutating func finishCancelled() {
+        inFlight = false
+        lastAttempt = nil
+        lastFailureAt = nil
+    }
+
     /// 新一次读取没读到可靠读数（status 是未知：超时、面板没出来、版式没认出）时，
     /// 上一次可用读数还在有效期内就继续显示它，不让一次偶发失败把还能用的数字换成「额度未知」。
     /// 明确的状态（要登录、要确认、没装 CLI）照常替换：那是现在的真实情况

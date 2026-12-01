@@ -28,6 +28,7 @@ dump:
 # 自检
 check:
 	swift run QuotaPetChecks
+	swift test
 	python3 scripts/check-shell-integration.py
 
 # 把宠物、菜单栏、面板渲染成 PNG 到 build/previews
