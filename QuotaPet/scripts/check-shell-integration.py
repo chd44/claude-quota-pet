@@ -53,7 +53,23 @@ sys.exit(9)
                         CLI_LOG=str(self.root / 'cli.jsonl'), OPEN_LOG=str(self.root / 'open.jsonl'))
 
     def tearDown(self):
-        self.tmp.cleanup()
+        # The wrapper starts the fake launcher in the background and returns at once, so it can still be
+        # writing open.jsonl here. On a slow CI runner that raced rmtree ("Directory not empty").
+        # Wait for every process started from this temporary directory to exit, then retry briefly.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            running = subprocess.run(['pgrep', '-f', self.tmp.name], capture_output=True).returncode == 0
+            if not running:
+                break
+            time.sleep(0.02)
+        for attempt in range(20):
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
 
     def run_shell(self, shell, body, interactive=True, terminal=False):
         command = [shell, '-f' if shell.endswith('zsh') else '--noprofile']
