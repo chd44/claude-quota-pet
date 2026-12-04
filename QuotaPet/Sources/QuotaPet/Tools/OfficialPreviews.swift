@@ -16,6 +16,8 @@ enum OfficialPreviews {
         let samples: [(String, OfficialQuotaEntry, OfficialPetChoice, AgyQuotaReading?, String)] = [
             ("official-agy", .antigravity, .antigravity, reading, ""),
             ("official-agy-gardener", .antigravity, gardener, reading, ""),
+            // 某组每周额度用完、官方注明五小时窗口停用时：这组只显示每周窗口
+            ("official-agy-five-hour-disabled", .antigravity, .antigravity, weeklyExhaustedReading(now: now), ""),
             ("official-agy-unknown", .antigravity, .antigravity, unknown, tr("额度未知 · 请先在 agy CLI 登录", "Quota unknown · Sign in to agy CLI first")),
             // 选中 Claude / Codex 时 agy 不读取，页签上的 agy 也是「–」
             ("official-claude", .claude, OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!, nil, ""),
@@ -138,6 +140,18 @@ enum OfficialPreviews {
         let top = windows[3]
         return AgyQuotaReading(status: .available, remainingPercent: top.remainingPercent,
                                groupName: top.group + " · " + top.window, checkedAt: checked, message: "",
+                               groupTitle: top.group, windowTitle: top.window, resetsAt: top.resetsAt, windows: windows)
+    }
+
+    /// 合成的官方面板：Claude / GPT 每周额度用完，官方写明五小时窗口不适用，只有三个窗口
+    static func weeklyExhaustedReading(now: Date) -> AgyQuotaReading {
+        let windows = sampleReading(now: now).windows.filter { !($0.group == "Claude / GPT" && $0.window == "五小时") }.map {
+            $0.group == "Claude / GPT" ? AgyQuotaReading.Window(group: $0.group, window: $0.window, remainingPercent: 0,
+                                                                  resetsAt: now.addingTimeInterval(2 * 86400 + 3 * 3600)) : $0
+        }
+        let top = windows[2]
+        return AgyQuotaReading(status: .available, remainingPercent: top.remainingPercent,
+                               groupName: top.group + " · " + top.window, checkedAt: now.addingTimeInterval(-4 * 60), message: "",
                                groupTitle: top.group, windowTitle: top.window, resetsAt: top.resetsAt, windows: windows)
     }
 

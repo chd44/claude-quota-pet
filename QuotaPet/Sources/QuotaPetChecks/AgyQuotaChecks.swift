@@ -64,6 +64,49 @@ func checkAgyQuotaParser() {
     check(AgyQuotaParser.parse("Do you trust the contents of this project?").status == .confirmationRequired, "agy 交互确认面板不解析额度")
     check(AgyQuotaParser.parse("\u{1B}[2J\u{1B}[H" + panel).remainingPercent == 24.25, "agy 接受终端清屏 ANSI 而不泄漏控制符")
     check(AgyQuotaParser.parse(panel.replacingOccurrences(of: "GEMINI MODELS", with: "UNKNOWN MODELS")).status == .unknown, "agy 新模型组格式须重新核实")
+
+    // 某组每周额度用完时，五小时窗口只写停用说明（合成版式，按外部修复构建里的标记搭建，尚未对照真实画面）：
+    // 其余三个窗口照常读出，不再整屏作废、等到超时
+    let exhaustedBar = "[██░░] 24.25%\nRefreshes in 72h 15m\n  Five Hour Limit Remaining\n[████] 100.00%\nQuota available"
+    let disabledLine = "Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply."
+    let exhaustedPanel = panel.replacingOccurrences(of: exhaustedBar, with: """
+    [░░░░] 0%
+    Refreshes in 72h 15m
+      Five Hour Limit Remaining
+    \(disabledLine)
+    Refreshes in 3h
+    """)
+    check(exhaustedPanel != panel, "agy 停用窗口用例确实替换了 Claude / GPT 组")
+    let exhausted = AgyQuotaParser.parse(exhaustedPanel, now: now)
+    check(exhausted.status == .available && exhausted.remainingPercent == 0, "agy 官方注明五小时停用时，保留其余三个窗口的读数")
+    check(exhausted.windows.map { $0.group + "|" + $0.window } == ["Gemini|每周", "Gemini|五小时", "Claude / GPT|每周"],
+          "agy 停用的五小时窗口不编造百分比")
+    check(exhausted.resetsAt == now.addingTimeInterval(72 * 3600 + 15 * 60), "agy 停用说明后的刷新时间不改写上一个窗口")
+    let probeTerminal = { (text: String) -> VirtualTerminal in
+        var terminal = VirtualTerminal(rows: 70, columns: 220); terminal.feed(Data(text.replacingOccurrences(of: "\n", with: "\r\n").utf8)); return terminal
+    }
+    check(AgyQuotaParser.settles(AgyQuotaParser.parse(terminal: probeTerminal(exhaustedPanel), now: now), notices: [], baseline: []),
+          "agy 有停用窗口的完整面板立即算作读完，不等到 45 秒超时")
+    check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: disabledLine, with: "")).status == .unknown,
+          "agy 没有官方停用说明时，缺五小时窗口仍判未知")
+    check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: disabledLine, with: "Something else entirely.")).status == .unknown,
+          "agy 不认识的说明不当作停用")
+    check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: "Weekly Limit Remaining\n[░░░░] 0%", with: "Weekly Limit Remaining\n" + disabledLine)).status == .unknown,
+          "agy 停用说明只顶替五小时窗口，不顶替每周窗口")
+    check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: disabledLine, with: disabledLine + "\n[████] 100.00%")).status == .unknown,
+          "agy 同一窗口既写停用又给百分比时判未知")
+    // 版式没法对照真实画面：官方不画五小时标签、或说明前带框线和多余空格时也认得出
+    let noLabel = AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: "  Five Hour Limit Remaining\n" + disabledLine, with: disabledLine), now: now)
+    check(noLabel.status == .available && noLabel.windows.count == 3 && noLabel.remainingPercent == 0,
+          "agy 官方不画五小时标签、直接写停用说明时同样保留三个窗口")
+    let boxed = exhaustedPanel.replacingOccurrences(of: disabledLine, with: "  │ " + disabledLine.replacingOccurrences(of: "the 5-hour", with: "the  5-hour"))
+    check(AgyQuotaParser.parse(boxed, now: now).windows.count == 3, "agy 停用说明带框线或多余空格也认得出")
+    check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: "Disabled: You have", with: "DISABLED: YOU HAVE"), now: now).windows.count == 3,
+          "agy 停用说明大小写不同也认得出")
+    let geminiDisabled = panel.replacingOccurrences(of: "[████░] 62.50%\nQuota available\n  Five Hour Limit Remaining\n[████] 81.00%",
+                                                    with: "[░░░░] 0%\nQuota exhausted\n  Five Hour Limit Remaining\n" + disabledLine)
+    check(geminiDisabled != panel && AgyQuotaParser.parse(geminiDisabled, now: now).windows.map { $0.group + "|" + $0.window }
+          == ["Gemini|每周", "Claude / GPT|每周", "Claude / GPT|五小时"], "agy Gemini 组五小时停用时同样处理")
 }
 
 /// 面板要把官方 /usage 的每个窗口都画出来，各自判断是否到了重置时间。

@@ -37,6 +37,12 @@ public enum AgyQuotaParser {
     static let signInMarkers = ["not signed in", "sign in to", "log in to", "select login method", "not logged in", "please run /login"]
     static let startupLoginMarkers = ["select login method", "please sign in", "sign in to", "log in to", "please run /login", "not logged in"]
     static let confirmMarkers = ["do you trust", "enter confirm", "permission required"]
+    /// 某组每周额度用完时，五小时窗口据报不画进度条，改写
+    /// 「Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply.」
+    /// （取自外部修复构建里的标记，版式尚未对照真实画面核实）。
+    /// 这句话本身就是官方对该组五小时窗口的明确说明：出现在某组里（「Five Hour Limit Remaining」标签之下，
+    /// 或官方不画这个标签时直接出现在组内）就算这一组的五小时窗口停用；每周标签下还没给出进度条时出现则不算
+    static let fiveHourDisabledMarkers = ["the 5-hour limit does not currently apply"]
 
     /// 启动阶段（还没发 /usage）就已经明确停在登录交互界面（不含启动横幅里瞬时的 "You are currently not signed in"）
     public static func startupSignInRequired(_ terminal: VirtualTerminal) -> Bool {
@@ -91,6 +97,10 @@ public enum AgyQuotaParser {
         var window: String?
         var candidates: [(Double, String, String, Date?)] = []
         var unpairedPercent = false
+        /// 官方明确写了停用的窗口：没有百分比，也不当作缺项
+        var disabled: Set<String> = []
+        /// 停用说明之后的「Refreshes in」不属于上一个有百分比的窗口
+        var afterDisabled = false
         for line in plain.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             let text = trimmed.lowercased()
@@ -101,7 +111,7 @@ public enum AgyQuotaParser {
             else if text.contains("argon") && trimmed == trimmed.uppercased() { group = "Gemini Argon"; window = nil }
             else if trimmed == trimmed.uppercased(), trimmed.range(of: "[A-Z]", options: .regularExpression) != nil { group = nil; window = nil }
             if text == "gemini 4 argon weekly limit" { group = "Gemini Argon"; window = "每周" }
-            if text.hasPrefix("refreshes in "), !candidates.isEmpty {
+            if text.hasPrefix("refreshes in "), !candidates.isEmpty, !afterDisabled {
                 let parts = text.replacingOccurrences(of: "refreshes in ", with: "").split(separator: " ")
                 var seconds: Double = 0
                 var valid = !parts.isEmpty
@@ -113,6 +123,10 @@ public enum AgyQuotaParser {
             }
             if text == "weekly limit remaining" { window = "每周" }
             else if text == "five hour limit remaining" { window = "五小时" }
+            let squeezed = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            if let group, window != "每周", fiveHourDisabledMarkers.contains(where: { squeezed.contains($0) }) {
+                disabled.insert(group + " · 五小时"); window = nil; afterDisabled = true; continue
+            }
             guard trimmed.contains("%") else { continue }
             // Only the bar line immediately following an explicit remaining label.
             guard let group, let label = window,
@@ -121,11 +135,12 @@ public enum AgyQuotaParser {
                   let value = Double(trimmed[range].dropLast()), value.isFinite, (0...100).contains(value) else {
                 unpairedPercent = true; continue
             }
-            candidates.append((value, group, label, nil)); window = nil
+            candidates.append((value, group, label, nil)); window = nil; afterDisabled = false
         }
         let required = Set(["Gemini · 每周", "Gemini · 五小时", "Claude / GPT · 每周", "Claude / GPT · 五小时"])
         let received = Set(candidates.map { $0.1 + " · " + $0.2 })
-        guard required.isSubset(of: received), !unpairedPercent, let tightest = candidates.min(by: { $0.0 < $1.0 }) else {
+        // 停用的窗口只能顶替自己那一项，不能和百分比同时出现
+        guard required.isSubset(of: received.union(disabled)), received.isDisjoint(with: disabled), !unpairedPercent, let tightest = candidates.min(by: { $0.0 < $1.0 }) else {
             return .init(status: .unknown, checkedAt: now, message: "官方额度格式未确认，未推算百分比")
         }
         return .init(status: .available, remainingPercent: tightest.0, groupName: tightest.1 + " · " + tightest.2, checkedAt: now, message: "官方 CLI 剩余额度", groupTitle: tightest.1, windowTitle: tightest.2, resetsAt: tightest.3,
