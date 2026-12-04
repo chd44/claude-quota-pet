@@ -7,10 +7,6 @@ struct SettingsView: View {
     enum Page: Hashable { case general, claude, codex }
 
     @ObservedObject var settings: AppSettings
-    /// 打开「手动指定每周重置时间」时的默认值（当前推算出来的时间）
-    var suggestedWeeklyReset: Date?
-    /// 当前的换算率和学习记录
-    var estimation: EstimationInfo?
     /// 本机有 Codex 的额度记录：多一个 Codex 分页，「什么时候出现」也看 Codex 桌面端（设置里关掉显示时不看）
     var hasCodex = false
     /// Codex 最近一次读数的时间，Codex 分页里说明用
@@ -19,12 +15,6 @@ struct SettingsView: View {
     var watchesCodex = false
     /// 有桌面端可以跟（见 MenuBarVisibility.shouldShow）；没有时「打开时出现」按一直显示算，说明里要讲
     var canFollowApp = true
-    /// 「用命令行补官方读数」的状态；nil 表示没有这个功能（演示模式），不显示这一组
-    var cliProbeStatus: ClaudeCLIProbeStatus?
-    /// 一键「开启并登录」（弹终端登录）；nil 表示没找到命令行，不给按钮
-    var onConnectCLI: (() -> Void)?
-    /// Claude 最近一次官方读数（桌面端或命令行）的时间，「官方读数」说明里显示
-    var claudeReadingAt: Date?
     var onBack: () -> Void
     /// 打开时在哪一页（渲染预览图时也用它指定）
     @State var page: Page = .general
@@ -165,73 +155,6 @@ struct SettingsView: View {
         SettingsGroup(tr("宠物形象", "Pet")) {
             StylePicker(choices: PetStyle.claudeChoices, selection: $settings.petStyle)
         }
-
-        SettingsGroup(tr("实时估算", "Live Estimate")) {
-            SwitchRow(tr("用本机日志实时估算", "Estimate from local logs"),
-                      subtitle: tr("两次官方读数之间，按 Claude Code 的用量推算（缓存读按半价算）",
-                                   "Between official readings, estimate from Claude Code usage (cache reads count at half price)"),
-                      isOn: $settings.liveEstimate)
-            SwitchRow(tr("自动学习换算率", "Learn the rate automatically"),
-                      subtitle: tr("每来一次官方读数就学一次，记录一直存在本机", "Learns from every official reading; records stay on this Mac"),
-                      isOn: $settings.autoLearn)
-                .disabled(!settings.liveEstimate)
-            if settings.liveEstimate { ratesView }
-            SwitchRow(tr("手动指定每周重置时间", "Set weekly reset time manually"),
-                      subtitle: tr("推算不准时用，准确时间可以在 Claude 的设置页看到",
-                                   "Use this if the estimate is off; Claude's settings page shows the exact time"),
-                      isOn: weeklyOverrideBinding)
-            if let anchor = settings.weeklyResetAnchor {
-                DatePicker(tr("下次重置", "Next reset"), selection: Binding(get: { anchor }, set: { settings.weeklyResetAnchor = $0 }),
-                           displayedComponents: [.date, .hourAndMinute])
-                    .font(.system(size: 12))
-            }
-        }
-
-        officialReading
-    }
-
-    /// 桌面端停止更新官方读数时的备用办法：让命令行发一个最小请求。默认开启
-    @ViewBuilder private var officialReading: some View {
-        if let status = cliProbeStatus {
-            SettingsGroup(tr("官方读数", "Official Reading")) {
-                officialGuide
-                SwitchRow(tr("用 Claude 命令行补官方读数", "Fill in readings via the Claude command line"),
-                          subtitle: tr("桌面端停更读数时的备用办法：用命令行自己的登录发一个最小请求，占一点额度",
-                                       "A fallback for when the desktop app stops updating readings: the command line sends one tiny request with its own login, using a little quota"),
-                          isOn: $settings.claudeCLIProbe)
-                if settings.claudeCLIProbe {
-                    Text(status.text(now: Date()))
-                        .font(.system(size: 11))
-                        .foregroundStyle(status.needsLogin || status == .notFound ? Color.orange : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    /// 官方读数怎么更新：新版桌面端会停，用户得知道停了怎么办，也要有个一键绑定命令行的办法
-    private var officialGuide: some View {
-        let needsConnect = onConnectCLI != nil && (!settings.claudeCLIProbe || cliProbeStatus?.needsLogin == true)
-        return VStack(alignment: .leading, spacing: 5) {
-            Text(claudeReadingAt.map { tr("最近一次官方读数：\(Fmt.ago($0, now: Date()))", "Latest official reading: \(Fmt.ago($0, now: Date()))") }
-                    ?? tr("还没有官方读数", "No official reading yet"))
-                .font(.system(size: 11, weight: .semibold))
-            Text(tr("读数停了？右键点一下菜单栏里的 Claude 图标，或重启桌面端。", "Readings stopped? Right-click Claude's menu bar icon, or restart the desktop app."))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if needsConnect {
-                Text(tr("一劳永逸：登录一次命令行，之后读数自动补上。", "To fix it for good: sign in on the command line once, and readings fill in by themselves."))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(settings.claudeCLIProbe ? tr("登录 Claude 命令行", "Sign in to the Claude command line")
-                                               : tr("开启并登录 Claude 命令行", "Turn on and sign in to the Claude command line")) {
-                    onConnectCLI?()
-                }
-                .controlSize(.small)
-            }
-        }
     }
 
     @ViewBuilder private var codex: some View {
@@ -260,48 +183,6 @@ struct SettingsView: View {
         }
     }
 
-    /// 5 小时 每 1% ≈ $0.33 · 每周 每 1% ≈ $2.41，下面一行说明学了多少记录
-    private var ratesView: some View {
-        let starting = ClaudeRates.starting
-        let session = estimation?.sessionUSDPerPercent ?? starting.usdPerSessionPercent
-        let weekly = estimation?.weeklyUSDPerPercent ?? starting.usdPerWeeklyPercent
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 14) {
-                Text(tr("5 小时：每 1% ≈ \(Fmt.usd(session))", "5-hour: 1% ≈ \(Fmt.usd(session))"))
-                Text(tr("每周：每 1% ≈ \(Fmt.usd(weekly))", "Weekly: 1% ≈ \(Fmt.usd(weekly))"))
-            }
-            .font(.system(size: 12, weight: .medium))
-            .monospacedDigit()
-            Text(learningText)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(tr("在访达中查看记录", "Show records in Finder")) {
-                NSWorkspace.shared.activateFileViewerSelecting([IntervalArchive.defaultURL])
-            }
-            .buttonStyle(.link)
-            .font(.system(size: 11))
-            .disabled(!settings.allowsSystemActions || !FileManager.default.fileExists(atPath: IntervalArchive.defaultURL.path))
-        }
-        .padding(.leading, 2)
-    }
-
-    private var learningText: String {
-        guard let estimation else { return tr("还没有数据", "No data yet") }
-        let recorded = tr("已记录 \(estimation.recordedIntervals) 段（每段约 15 分钟）",
-                          "\(plural(estimation.recordedIntervals, "interval")) recorded (about 15 min each).")
-        guard settings.autoLearn else {
-            return tr("自动学习已关闭，一直用起始值。", "Auto-learning is off, so the starting rate is used. ") + recorded
-        }
-        guard estimation.learnedIntervals > 0, let until = estimation.learnedUntil else {
-            return tr("记录还不够，先用起始值（实测回归的结果）。",
-                      "Not enough records yet, so the starting rate (from a measured regression) is used. ") + recorded
-        }
-        let learned = estimation.learnedIntervals, clock = Fmt.clock(until, now: Date())
-        return tr("从 \(learned) 段有 Claude Code 用量的记录里学到，数据截至 \(clock)。",
-                  "Learned from \(plural(learned, "interval")) with Claude Code usage, up to \(clock). ") + recorded
-    }
-
     /// 系统设置 → 通知 → QuotaPet
     private func openNotificationSettings() {
         let id = Bundle.main.bundleIdentifier ?? "dev.quotapet.app"
@@ -317,35 +198,6 @@ struct SettingsView: View {
                     if on { set.insert(threshold) } else { set.remove(threshold) }
                     settings.thresholds = set.sorted()
                 })
-    }
-
-    private var weeklyOverrideBinding: Binding<Bool> {
-        Binding(get: { settings.weeklyResetAnchor != nil },
-                set: { on in
-                    settings.weeklyResetAnchor = on ? (suggestedWeeklyReset ?? Date().addingTimeInterval(7 * 86400)) : nil
-                })
-    }
-}
-
-struct SettingsGroup<Content: View>: View {
-    let title: String
-    let content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 10) { content }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
-        }
     }
 }
 
@@ -395,36 +247,5 @@ struct StyleOption: View {
         .buttonStyle(.plain)
         .accessibilityLabel(style.label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-struct SwitchRow: View {
-    let title: String
-    var subtitle: String?
-    @Binding var isOn: Bool
-
-    init(_ title: String, subtitle: String? = nil, isOn: Binding<Bool>) {
-        self.title = title
-        self.subtitle = subtitle
-        _isOn = isOn
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12))
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 8)
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-        }
     }
 }

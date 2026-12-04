@@ -20,10 +20,6 @@ struct OverviewView<Pet: View>: View {
     var onQuit: () -> Void = {}
     /// Claude 桌面端开着没有：官方读数停了的时候，只有它没开才提醒（开着也停的话用户解决不了，不打扰）
     var claudeRunning = true
-    /// 打开了「用命令行补官方读数」：桌面端停了读数时，说明里不再只让用户去开桌面端
-    var cliProbe = false
-    /// 命令行补查现在的状态：没登录、找不到时，说明里不能还说「会补查」
-    var cliProbeStatus: ClaudeCLIProbeStatus?
     /// 这句话是哪种情况、第几句。变了（换了情况、面板又打开了一次）就通过 onSay 告诉外面：「这么晚还在忙」一晚只说一次要靠它记
     struct Said: Equatable {
         var situation: PetTalk.Situation
@@ -224,7 +220,12 @@ struct OverviewView<Pet: View>: View {
                 : tr("暂无官方读数，数值全部是本机估算", "No official reading yet, so all numbers are local estimates")
         }
         guard let next = nextOfficialText(now: now) else {
-            return StalledOfficialHint.of(cliProbe: cliProbe, status: cliProbeStatus, claudeRunning: claudeRunning).text
+            // 原来是 StalledOfficialHint（历史代码）里「没开命令行补查」的两种说法，命令行补查已停用
+            return claudeRunning
+                ? tr("桌面端的官方读数停了（它只在你最近点开过菜单栏图标后才后台刷新）：右键点一下 Claude 的菜单栏图标，读数就会恢复",
+                     "The desktop app's official readings have stopped (it only refreshes in the background after you've recently used its menu bar icon): right-click Claude's menu bar icon to get them going again")
+                : tr("打开 Claude 桌面端才会更新官方读数（聊天、网页、手机的用量要靠它）",
+                     "Open the Claude desktop app to update the official reading (chat, web and mobile usage comes from it)")
         }
         return tr("聊天、网页、手机的用量要等官方读数（每 15 分钟一次），\(next)",
                   "Chat, web and mobile usage shows up with the official reading (every 15 min); \(next)")
@@ -240,9 +241,9 @@ struct OverviewView<Pet: View>: View {
     /// 桌面端很准时地每 15 分钟记一次，下一次 = 上一次 + 15 分钟。停了（ClaudeProvider.staleAfter）时是 nil：说不准下一次什么时候
     private func nextOfficialText(now: Date) -> String? {
         guard let last = snapshot?.officialAt else { return tr("官方读数暂时没有", "no official reading yet") }
-        let next = last.addingTimeInterval(WindowInference.sampleSpacing)
+        let next = last.addingTimeInterval(ClaudeTiming.sampleSpacing)
         if next > now { return tr("下次约 \(Fmt.clock(next, now: now))", "next around \(Fmt.clock(next, now: now))") }
-        if now.timeIntervalSince(last) < ClaudeProvider.staleAfter { return tr("下一次随时会到", "the next one is due any moment") }
+        if now.timeIntervalSince(last) < ClaudeTiming.staleAfter { return tr("下一次随时会到", "the next one is due any moment") }
         return nil
     }
 }
@@ -298,15 +299,6 @@ struct RelayCard: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
-    }
-}
-
-/// 戳宠物时按下去缩一下、松开弹回来
-struct PokeStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.93 : 1)
-            .animation(.spring(response: 0.22, dampingFraction: 0.5), value: configuration.isPressed)
     }
 }
 
@@ -487,75 +479,6 @@ struct LegendItem: View {
     }
 }
 
-/// 每周额度等长窗口：比平均节奏多用了还是少用了，之后每天能用多少。
-/// 前面的小竖线和进度条上的刻度一样，一看就知道刻度是什么意思；多用 10 个点以上标橙
-struct PaceLine: View {
-    var pace: UsageWindow.Pace
-
-    var body: some View {
-        Label {
-            Text(text).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            PaceTick()
-        }
-        .font(.system(size: 11))
-        .foregroundStyle(pace.ahead >= 10 ? Color(nsColor: .systemOrange) : .secondary)
-    }
-
-    private var text: String {
-        let points = Int(abs(pace.ahead).rounded())
-        let relation = pace.ahead >= 3
-            ? tr("比平均节奏多用 \(points) 个点", "\(plural(points, "point")) over an even pace")
-            : pace.ahead <= -3
-            ? tr("比平均节奏少用 \(points) 个点", "\(plural(points, "point")) under an even pace")
-            : tr("和平均节奏差不多", "On an even pace")
-        guard let perDay = pace.perDay else { return relation }
-        return relation + (perDay < 1
-            ? tr(" · 之后每天可用不到 1%", " · under 1%/day until reset")
-            : tr(" · 之后每天可用约 \(Int(perDay.rounded()))%", " · ~\(Int(perDay.rounded()))%/day until reset"))
-    }
-}
-
-/// 平均节奏的刻度：按平均节奏现在应该用到哪
-struct PaceTick: View {
-    var body: some View {
-        Capsule().fill(Color.primary.opacity(0.55)).frame(width: 2, height: 10)
-    }
-}
-
-/// 进度条：实色是官方读数，浅色是之后的本机估算；pace 是平均节奏的刻度（长窗口才有）
-struct UsageBar: View {
-    var percent: Double
-    var official: Double?
-    var tint: Color
-    var pace: Double?
-
-    var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let estimated = percent / 100
-            let confirmed = min(official ?? 0, percent) / 100  // 没有官方读数时整条都是估算
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                if estimated > 0 {
-                    Capsule().fill(tint.opacity(0.4)).frame(width: max(estimated * width, 7))
-                }
-                if confirmed > 0 {
-                    Capsule().fill(tint).frame(width: max(confirmed * width, 7))
-                }
-            }
-            // 用 overlay 画刻度：比进度条高一点，但不撑高进度条
-            .overlay(alignment: .leading) {
-                if let pace {
-                    PaceTick().offset(x: min(max(pace / 100 * width - 1, 0), width - 2))
-                }
-            }
-        }
-        .frame(height: 7)
-        .accessibilityHidden(true)
-    }
-}
-
 struct TodayCard: View {
     var today: ActivitySummary
 
@@ -582,25 +505,5 @@ struct TodayCard: View {
         }
         .padding(11)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
-    }
-}
-
-struct NotesView: View {
-    var notes: [String]
-
-    var body: some View {
-        if !notes.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(notes, id: \.self) { note in
-                    Label {
-                        Text(note).fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: "info.circle")
-                    }
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                }
-            }
-        }
     }
 }

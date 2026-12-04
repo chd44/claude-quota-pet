@@ -47,7 +47,7 @@ public struct CodexRateReading: Equatable, Sendable {
         guard line.range(of: eventMarker) != nil,
               let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               obj["type"] as? String == "event_msg",  // 只认事件记录；普通消息正文里碰巧有这个词、或结构对不上的都不算
-              let stamp = obj["timestamp"] as? String, let time = ClaudeTranscriptScanner.parseDate(stamp),
+              let stamp = obj["timestamp"] as? String, let time = ISODate.parse(stamp),
               let payload = obj["payload"] as? [String: Any], payload["type"] as? String == "token_count" else { return nil }
         return (time, reading(payload: payload, time: time))
     }
@@ -61,7 +61,7 @@ public struct CodexRateReading: Equatable, Sendable {
     public static func turnStart(line: Data) -> Date? {
         guard line.range(of: turnContextWord) != nil || line.range(of: taskStartedWord) != nil,
               let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-              let stamp = obj["timestamp"] as? String, let time = ClaudeTranscriptScanner.parseDate(stamp) else { return nil }
+              let stamp = obj["timestamp"] as? String, let time = ISODate.parse(stamp) else { return nil }
         let type = obj["type"] as? String
         if type == "turn_context" { return time }
         if type == "event_msg", (obj["payload"] as? [String: Any])?["type"] as? String == "task_started" { return time }

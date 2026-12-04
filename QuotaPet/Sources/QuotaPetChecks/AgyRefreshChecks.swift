@@ -1,5 +1,6 @@
 import Foundation
 @testable import QuotaPetCore
+@testable import QuotaPetLegacy
 
 func agyRefreshChecks() {
     let now = Date(timeIntervalSince1970: 1_000)

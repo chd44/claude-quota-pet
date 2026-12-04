@@ -88,7 +88,7 @@ source "$HOME/Applications/QuotaPet.app/Contents/Resources/quotapet-shell.sh"
 
 ## 构建与验证
 
-构建只需 SwiftPM + Command Line Tools；`make check` 里的运行测试（`swift test`，用 XCTest）需要完整 Xcode，只有 Command Line Tools 时可分别运行 `swift run QuotaPetChecks` 和 `python3 scripts/check-shell-integration.py`。在仓库的 `QuotaPet/` 目录执行：
+构建只需 SwiftPM + Command Line Tools；`make check` 里的运行测试（`swift test`，用 XCTest）需要完整 Xcode，只有 Command Line Tools 时可分别运行 `swift run QuotaPetChecks`、`python3 scripts/check-shell-integration.py` 和 `python3 scripts/check-legacy-imports.py`。在仓库的 `QuotaPet/` 目录执行：
 
 ```bash
 swift build

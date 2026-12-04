@@ -7,9 +7,9 @@ import Foundation
 /// 新内容读不到。所以还要认文件本身：inode 对不上，或者开头那一段内容变了（原地改写，inode 不变），都算换了一个文件，从头读。
 /// 超长的、一直没有换行的内容不能无限攒在内存里：超过 maxLineLength 就丢掉这一行，从下一处换行恢复；
 /// 普通的半行（没超限）照旧留着、等后面补全。
-struct LineCursor {
+public struct LineCursor {
     /// 一行最多攒这么多字节。Claude Code 的一行可能带整张截图（几 MB），留足余量
-    static let defaultMaxLineLength = 32 << 20
+    public static let defaultMaxLineLength = 32 << 20
     /// 认「开头内容」看前这么多字节
     static let headLength = 128
 
@@ -21,7 +21,7 @@ struct LineCursor {
     let maxLineLength: Int
 
     /// identityOf：从 offset 开始接着读（比如「只从末尾往后跟」）时，同时记下这个文件现在是哪一个，之后被换掉了才认得出
-    init(offset: UInt64 = 0, identityOf url: URL? = nil, maxLineLength: Int = LineCursor.defaultMaxLineLength) {
+    public init(offset: UInt64 = 0, identityOf url: URL? = nil, maxLineLength: Int = LineCursor.defaultMaxLineLength) {
         self.offset = offset
         self.maxLineLength = maxLineLength
         if let url, offset > 0, let handle = try? FileHandle(forReadingFrom: url) {
@@ -74,7 +74,7 @@ struct LineCursor {
     /// 分块读，每块读完马上释放：扫描是后台队列上的一个任务，不包 autoreleasepool 的话，
     /// 读过的块要等整个任务结束才一起释放，第一次扫几百 MB 日志时内存会跟着涨
     /// onReset：认出文件被换掉（或截短）、要从头读时先调用，调用方据此丢掉旧文件的状态
-    mutating func readAppended(from url: URL, size: UInt64, onReset: (() -> Void)? = nil, onLine: (Data) -> Void) {
+    public mutating func readAppended(from url: URL, size: UInt64, onReset: (() -> Void)? = nil, onLine: (Data) -> Void) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
         // 先认文件：身份记着的话，按记着的长度重算开头指纹，对不上就是换了

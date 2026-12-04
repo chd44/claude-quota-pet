@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// 官方命令行（Claude 桌面端自带的 claude）发一次最小请求时，服务端随响应回来的额度读数。
 /// 只在「用命令行补官方读数」开着时才有（默认开启），QuotaPet 自己不联网：联网的是命令行，用它自己的登录。

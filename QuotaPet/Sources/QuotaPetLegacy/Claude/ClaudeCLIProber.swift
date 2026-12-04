@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 // 用官方命令行补查读数的执行流程（不依赖 AppKit，自检里用假的命令执行器跑）。
 // 联网的是命令行，用它自己的登录：QuotaPet 不读钥匙串、不读 ~/.claude 里的凭据，只看 `auth status` 的几个字段。

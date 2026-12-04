@@ -1,5 +1,6 @@
 import Foundation
 import QuotaPetCore
+import QuotaPetLegacy
 
 /// 检查新版本：版本号比较、解析 GitHub 回复、地址只认这个仓库、一天最多查一次。全用合成数据，不联网
 func checkAppUpdate() {

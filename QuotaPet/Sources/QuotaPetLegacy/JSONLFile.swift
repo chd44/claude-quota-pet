@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// 只追加的 .jsonl 记录文件（区间记录、命令行读数）共用的写法
 enum JSONLFile {

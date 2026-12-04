@@ -75,8 +75,6 @@ struct PopoverRoot: View {
                     onSettings: { state.page = .settings },
                     onQuit: onQuit,
                     claudeRunning: state.claudeRunning,
-                    cliProbe: settings.claudeCLIProbe,
-                    cliProbeStatus: store.cliProbeStatus,
                     said: OverviewView<LivePet>.Said(situation: status.situation, pick: state.chat.pick),
                     onSay: state.said,
                     onPoke: {
@@ -91,17 +89,11 @@ struct PopoverRoot: View {
                         (look.onMenuBar ? animator : headerAnimator).show(mood: look.mood, style: look.style)
                     }
             case .settings:
-                let claude = store.snapshot(for: .claude)
                 SettingsView(settings: settings,
-                             suggestedWeeklyReset: claude?.window("seven_day")?.resetsAt,
-                             estimation: claude?.estimation,
                              hasCodex: store.snapshot(for: .codex)?.hasData == true,
                              codexReadingAt: store.snapshot(for: .codex)?.officialAt,
                              watchesCodex: state.usesCodex,
                              canFollowApp: state.canFollowApp,
-                             cliProbeStatus: store.cliProbeStatus,
-                             onConnectCLI: store.cliBinary == nil ? nil : { store.connectCLI() },
-                             claudeReadingAt: claude?.officialAt,
                              onBack: { state.page = .overview })
             }
         }
@@ -131,81 +123,5 @@ struct PetImage: View {
         Image(nsImage: PetRenderer.image(picture))
             .frame(width: picture.points, height: picture.points)
             .accessibilityHidden(true)
-    }
-}
-
-/// 使用率对应的颜色
-enum Level {
-    /// 「还很充裕」的绿：浅色背景上系统亮绿太刺眼、看不清，换成沉稳一点、对比度更高的绿；深色下仍用系统绿
-    static let calmGreen = Color(nsColor: NSColor(name: "QuotaPetCalmGreen") { appearance in
-        appearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]).map { [.darkAqua, .vibrantDark].contains($0) } == true
-            ? .systemGreen
-            : NSColor(srgbRed: 0.20, green: 0.64, blue: 0.36, alpha: 1)
-    })
-
-    /// 标签文字用的同色系颜色：浅色下压暗一档、深色下提亮一档，配淡色底也看得清
-    static func readable(_ color: Color) -> Color {
-        let base = NSColor(color)
-        return Color(nsColor: NSColor(name: nil) { appearance in
-            var resolved = base
-            appearance.performAsCurrentDrawingAppearance { resolved = base.usingColorSpace(.sRGB) ?? base }
-            let dark = appearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]).map { [.darkAqua, .vibrantDark].contains($0) } == true
-            return dark ? (resolved.blended(withFraction: 0.25, of: .white) ?? resolved)
-                        : (resolved.blended(withFraction: 0.38, of: .black) ?? resolved)
-        })
-    }
-
-    static func bar(_ percent: Double) -> Color {
-        switch percent {
-        case ..<50: return calmGreen
-        case ..<75: return Color(nsColor: .systemYellow)
-        case ..<90: return Color(nsColor: .systemOrange)
-        default: return Color(nsColor: .systemRed)
-        }
-    }
-
-    static func text(_ percent: Double) -> Color {
-        switch percent {
-        case ..<75: return .primary
-        case ..<90: return Color(nsColor: .systemOrange)
-        default: return Color(nsColor: .systemRed)
-        }
-    }
-
-    static func mood(_ mood: PetMood) -> Color {
-        switch mood {
-        case .energetic, .revived: return calmGreen
-        case .normal: return Color(nsColor: .systemTeal)
-        case .tired, .nervous: return Color(nsColor: .systemOrange)
-        case .exhausted: return Color(nsColor: .systemRed)
-        case .sleeping: return Color(nsColor: .systemIndigo)
-        case .resting: return Color(nsColor: .systemBlue)
-        case .confused, .loading: return Color(nsColor: .systemGray)
-        }
-    }
-}
-
-struct IconButton: View {
-    var systemName: String
-    var help: String
-    /// 旋转角度（刷新按钮点一下转一圈）
-    var rotation: Double = 0
-    var action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13, weight: .medium))
-                .rotationEffect(.degrees(rotation))
-                .frame(width: 26, height: 26)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hovering ? 0.08 : 0)))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .help(help)
-        .accessibilityLabel(help)
-        .onHover { hovering = $0 }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// Claude 桌面端记录的一次官方额度读数
 public struct PlanUsageSample: Equatable, Sendable {

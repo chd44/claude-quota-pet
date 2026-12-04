@@ -88,7 +88,7 @@ The script requests an app launch when you invoke `claude` or `codex`, preservin
 
 ## Build and checks
 
-Building needs only SwiftPM and Command Line Tools. The runtime tests in `make check` (`swift test`, using XCTest) need full Xcode; with Command Line Tools only, run `swift run QuotaPetChecks` and `python3 scripts/check-shell-integration.py` separately. Run from `QuotaPet/`:
+Building needs only SwiftPM and Command Line Tools. The runtime tests in `make check` (`swift test`, using XCTest) need full Xcode; with Command Line Tools only, run `swift run QuotaPetChecks`, `python3 scripts/check-shell-integration.py` and `python3 scripts/check-legacy-imports.py` separately. Run from `QuotaPet/`:
 
 ```bash
 swift build

@@ -86,35 +86,21 @@ final class AppSettings: ObservableObject {
     @Published var animatePet: Bool {
         didSet { defaults.set(animatePet, forKey: Keys.animatePet) }
     }
+    /// legacy：只给演示模式的旧设置页。正常模式不发通知（NotificationManager 已删除）
     @Published var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: Keys.notificationsEnabled) }
     }
-    /// 用量提醒的阈值（百分比）
+    /// legacy：用量提醒的阈值（百分比），只给演示模式的旧设置页
     @Published var thresholds: [Int] {
         didSet { defaults.set(thresholds, forKey: Keys.thresholds) }
     }
-    /// 照最近的速度快用完时提前提醒（见 UsageWindow.warningLead）
+    /// legacy：照最近的速度快用完时提前提醒（见 UsageWindow.warningLead），只给演示模式的旧设置页
     @Published var notifyRunningOut: Bool {
         didSet { defaults.set(notifyRunningOut, forKey: Keys.notifyRunningOut) }
     }
+    /// legacy：额度恢复时提醒，只给演示模式的旧设置页
     @Published var notifyOnReset: Bool {
         didSet { defaults.set(notifyOnReset, forKey: Keys.notifyOnReset) }
-    }
-    /// 用本机 Claude Code 日志估算两次官方读数之间的用量
-    @Published var liveEstimate: Bool {
-        didSet { defaults.set(liveEstimate, forKey: Keys.liveEstimate) }
-    }
-    /// 从持续记录的区间里自动学习换算率
-    @Published var autoLearn: Bool {
-        didSet { defaults.set(autoLearn, forKey: Keys.autoLearn) }
-    }
-    /// 用 Claude 官方命令行补官方读数（联网：命令行发一个最小请求）。默认开启（设置里可关），见 CLIProbe
-    @Published var claudeCLIProbe: Bool {
-        didSet { defaults.set(claudeCLIProbe, forKey: Keys.claudeCLIProbe) }
-    }
-    /// 手动指定的每周重置时间；nil = 自动推算
-    @Published var weeklyResetAnchor: Date? {
-        didSet { defaults.set(weeklyResetAnchor, forKey: Keys.weeklyResetAnchor) }
     }
     /// 界面语言；nil = 跟随系统
     @Published var language: Language? {
@@ -127,7 +113,7 @@ final class AppSettings: ObservableObject {
     /// 打开了开机自启，但要用户在「系统设置 → 通用 → 登录项」里允许（以前在那里关掉过）。已经帮用户打开了那一页
     var launchAtLoginNeedsApproval: Bool { allowsSystemActions && SMAppService.mainApp.status == .requiresApproval }
     var desktopAutoLaunchNeedsApproval: Bool { allowsSystemActions && desktopService.status == .requiresApproval }
-    /// 系统设置里没允许 QuotaPet 发通知（NotificationManager 更新，不存）：提醒开着也弹不出来，设置页要说一声
+    /// 系统设置里没允许 QuotaPet 发通知时设置页要说一声。原来由已删除的 NotificationManager 更新，现在没有地方写它，恒为 false（只有演示设置页读）
     @Published var notificationsDenied = false
 
     /// defaults：渲染预览图时用临时的一份，不动本机真实的设置
@@ -142,8 +128,6 @@ final class AppSettings: ObservableObject {
             Keys.thresholds: [75, 90, 100],
             Keys.notifyRunningOut: true,
             Keys.notifyOnReset: true,
-            Keys.liveEstimate: true,
-            Keys.autoLearn: true,
             Keys.showCodex: true,
         ])
         menuBarText = MenuBarTextMode(rawValue: defaults.string(forKey: Keys.menuBarText) ?? "") ?? .session
@@ -174,10 +158,6 @@ final class AppSettings: ObservableObject {
         thresholds = (defaults.array(forKey: Keys.thresholds) as? [Int]) ?? [75, 90, 100]
         notifyRunningOut = defaults.bool(forKey: Keys.notifyRunningOut)
         notifyOnReset = defaults.bool(forKey: Keys.notifyOnReset)
-        liveEstimate = defaults.bool(forKey: Keys.liveEstimate)
-        autoLearn = defaults.bool(forKey: Keys.autoLearn)
-        weeklyResetAnchor = defaults.object(forKey: Keys.weeklyResetAnchor) as? Date
-        claudeCLIProbe = defaults.object(forKey: Keys.claudeCLIProbe) as? Bool ?? true
         language = Language(rawValue: defaults.string(forKey: Keys.language) ?? "")
         L10n.language = language ?? .preferred()  // init 里不会触发 willSet
     }
@@ -186,21 +166,6 @@ final class AppSettings: ObservableObject {
     var hiddenProviders: Set<ProviderID> { Self.hiddenProviders(showCodex: showCodex) }
 
     nonisolated static func hiddenProviders(showCodex: Bool) -> Set<ProviderID> { showCodex ? [] : [.codex] }
-
-    var providerConfig: ClaudeProvider.Config {
-        Self.providerConfig(liveEstimate: liveEstimate, autoLearn: autoLearn, weeklyResetAnchor: weeklyResetAnchor,
-                            useCLIReadings: claudeCLIProbe)
-    }
-
-    nonisolated static func providerConfig(liveEstimate: Bool, autoLearn: Bool, weeklyResetAnchor: Date?,
-                                           useCLIReadings: Bool) -> ClaudeProvider.Config {
-        var config = ClaudeProvider.Config()
-        config.liveEstimate = liveEstimate
-        config.autoLearn = autoLearn
-        config.weeklyResetAnchor = weeklyResetAnchor
-        config.useCLIReadings = useCLIReadings
-        return config
-    }
 
     /// 开机自启（SMAppService，macOS 13+）。设置页的开关用它：是用户自己开关的
     var launchAtLogin: Bool {
@@ -354,10 +319,6 @@ final class AppSettings: ObservableObject {
         static let thresholds = "thresholds"
         static let notifyRunningOut = "notifyRunningOut"
         static let notifyOnReset = "notifyOnReset"
-        static let liveEstimate = "liveEstimate"
-        static let autoLearn = "autoLearn"
-        static let weeklyResetAnchor = "weeklyResetAnchor"
-        static let claudeCLIProbe = "claudeCLIProbe"
         static let language = "language"
     }
 }

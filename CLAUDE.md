@@ -4,18 +4,18 @@
 
 ## 环境与命令
 
-本机已装完整 Xcode（2026-12-01 确认 27.2），`make check` 里的 `swift test`（XCTest 运行测试）依赖它；只有 Command Line Tools 的机器上 `swift test` 会失败，可单独跑 `swift run QuotaPetChecks` 和 `python3 scripts/check-shell-integration.py`，并说明运行测试没跑。这是 macOS 菜单栏 App，构建走 SwiftPM，不要用 `xcodebuild` 或 iOS 模拟器。Swift 命令在 `QuotaPet/` 下运行；SwiftPM 语言模式以 `Package.swift` 为准。
+本机已装完整 Xcode（2026-12-01 确认 27.2），`make check` 里的 `swift test`（XCTest 运行测试）依赖它；只有 Command Line Tools 的机器上 `swift test` 会失败，可单独跑 `swift run QuotaPetChecks`、`python3 scripts/check-shell-integration.py` 和 `python3 scripts/check-legacy-imports.py`，并说明运行测试没跑。这是 macOS 菜单栏 App，构建走 SwiftPM，不要用 `xcodebuild` 或 iOS 模拟器。Swift 命令在 `QuotaPet/` 下运行；SwiftPM 语言模式以 `Package.swift` 为准。
 
 ```bash
 swift build
-make check                    # debug 自检 + swift test + shell 集成测试，不加 -c release
+make check                    # debug 自检 + swift test + shell 集成测试 + 历史代码隔离检查，不加 -c release
 make app                      # 仅构建 bundle
 make dump                     # 只列官方入口
 make demo                     # 合成额度与动态宠物演示
 make relay-previews           # 合成接力预览
 ```
 
-`--probe-cli`（旧的命令行补查：给模型发请求读响应头）必须拒绝执行，不得恢复。正常模式读 Claude 额度只用交互式 `/usage`（见「官方入口与额度规则」），不发模型请求。`--dump` 不读取真实额度。旧 `usage_lab.py`、providers、估算、提醒与动态心情是历史实验/演示代码，不是正常运行的数据流。不要因兼容旧文档而恢复它们。
+`--probe-cli`（旧的命令行补查：给模型发请求读响应头）必须拒绝执行，不得恢复。正常模式读 Claude 额度只用交互式 `/usage`（见「官方入口与额度规则」），不发模型请求。`--dump` 不读取真实额度。旧 `usage_lab.py`、providers、估算、提醒与动态心情是历史实验/演示代码，不是正常运行的数据流。不要因兼容旧文档而恢复它们。估算链路在 SwiftPM target `QuotaPetLegacy`（`QuotaPet/Sources/QuotaPetLegacy/`）里，只给自检（`QuotaPetChecks`）用；App（含演示模式和预览）不依赖它，`scripts/check-legacy-imports.py`（在 `make check` 里）拦住任何 import。
 
 构建缓存可放 `QuotaPet/.build/<任务名>`，避免并发争用且保留图片资源发现路径。改代码后运行相称自检；预览使用合成数据并查看产物。`make install` 会安装/替换 App 并打开新版，`make release` 会生成通用包，均不等于只读验证；没有请求不要安装、提交、推送或发布。
 

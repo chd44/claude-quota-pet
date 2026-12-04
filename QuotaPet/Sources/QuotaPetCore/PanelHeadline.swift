@@ -28,11 +28,11 @@ extension UsageWindow {
 }
 
 extension ProviderID {
-    /// 官方读数多久没来算过期。和面板底部、Codex 的提醒是同一个标准（ClaudeProvider.staleAfter、CodexProvider.staleAfter），比较方向也照它们：
+    /// 官方读数多久没来算过期。和面板底部、Codex 的提醒是同一个标准（ClaudeTiming.staleAfter、CodexProvider.staleAfter），比较方向也照它们：
     /// Claude 满 45 分钟算停了，Codex 超过 1 小时才算
     public func isOfficialStale(age: TimeInterval) -> Bool {
         switch self {
-        case .claude: return age >= ClaudeProvider.staleAfter
+        case .claude: return age >= ClaudeTiming.staleAfter
         case .codex: return age > CodexProvider.staleAfter
         }
     }

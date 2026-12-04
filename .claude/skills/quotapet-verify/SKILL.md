@@ -28,8 +28,8 @@ swift build 2>&1 | grep -E "error:|warning:|Build complete" | head -40
 make check
 ```
 
-- `make check` 依次跑三项：`swift run QuotaPetChecks`（核心自检）、`swift test`（`Tests/QuotaPetRuntimeTests` 里的 XCTest 运行测试）、`python3 scripts/check-shell-integration.py`（shell 集成测试）。汇报时三项的数字分开说。
-- `swift test` 要用完整 Xcode 里的 XCTest（本机 2026-12-01 已装 Xcode 27.2；Command Line Tools 里没有 XCTest）。`xcode-select -p` 指向 `CommandLineTools` 时它会失败：这时单独跑另外两项，并如实说明运行测试没跑，不要当成通过。
+- `make check` 依次跑四项：`swift run QuotaPetChecks`（核心自检）、`swift test`（`Tests/QuotaPetRuntimeTests` 里的 XCTest 运行测试）、`python3 scripts/check-shell-integration.py`（shell 集成测试）、`python3 scripts/check-legacy-imports.py`（App、Core、启动助手和运行测试不得 import 历史估算代码 `QuotaPetLegacy`）。汇报时各项的结果分开说。
+- `swift test` 要用完整 Xcode 里的 XCTest（本机 2026-12-01 已装 Xcode 27.2；Command Line Tools 里没有 XCTest）。`xcode-select -p` 指向 `CommandLineTools` 时它会失败：这时单独跑另外三项，并如实说明运行测试没跑，不要当成通过。
 - 仍然先 `swift build`：它编译全部 target（包括 `QuotaPetLauncher`），编译错误比 `make check` 的输出更好找。
 - 编译输出很长，只看 error、warning 和最后的 `Build complete`，省 token；有错误时再看完整输出。
 - 改了核心逻辑就在 `Sources/QuotaPetChecks/main.swift` 对应的 `// MARK:` 分组里补一条 `check(...)`；改了 App 里的运行时行为（调度、活动判断、首次引导）就在 `Tests/QuotaPetRuntimeTests/` 里补测试。自检不能只跑某一项，失败时会打印行号。不要加 `-c release`：自检和测试用了 `@testable import`，只有 debug 构建能用。

@@ -543,7 +543,7 @@ public enum AgyTranscript {
         let range = NSRange(head.startIndex..., in: head)
         guard source.firstMatch(in: head, range: range) != nil, type.firstMatch(in: head, range: range) != nil,
               let match = created.firstMatch(in: head, range: range), let stamp = Range(match.range(at: 1), in: head) else { return nil }
-        return ClaudeTranscriptScanner.parseDate(String(head[stamp]))
+        return ISODate.parse(String(head[stamp]))
     }
 }
 

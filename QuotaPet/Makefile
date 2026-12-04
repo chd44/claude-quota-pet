@@ -30,6 +30,7 @@ check:
 	swift run QuotaPetChecks
 	swift test
 	python3 scripts/check-shell-integration.py
+	python3 scripts/check-legacy-imports.py
 
 # 把宠物、菜单栏、面板渲染成 PNG 到 build/previews
 previews:

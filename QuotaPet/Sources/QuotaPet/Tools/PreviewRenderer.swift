@@ -13,9 +13,6 @@ enum PreviewRenderer {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // 预览只用内存设置和合成额度；不读写真实设置，不注册登录项或后台助手。
         let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
-        let probeDefaults = TransientDefaults()
-        probeDefaults.set(true, forKey: "claudeCLIProbe")
-        let probeSettings = AppSettings(defaults: probeDefaults, allowsSystemActions: false)
         L10n.language = .zhHans  // 动画表上的心情名用中文
         for style in PetStyle.allCases {
             let suffix = style == .classic ? "" : "-\(style.rawValue)"
@@ -60,31 +57,17 @@ enum PreviewRenderer {
                     write(render(view, dark: dark), to: dir.appendingPathComponent("popover-\(name)\(lang)\(dark ? "-dark" : "").png"))
                 }
             }
-            let estimation = EstimationInfo(sessionUSDPerPercent: 0.33, weeklyUSDPerPercent: 2.41, learnedIntervals: 86,
-                                            recordedIntervals: 214, learnedUntil: now.addingTimeInterval(-300))
             // 设置页三个分页：settings（通用）、settings-claude、settings-codex
             for (name, page) in [("", SettingsView.Page.general), ("-claude", .claude), ("-codex", .codex)] {
-                let view = SettingsView(settings: settings, suggestedWeeklyReset: nil, estimation: estimation, hasCodex: true,
-                                        codexReadingAt: now.addingTimeInterval(-12 * 60), watchesCodex: true,
-                                        cliProbeStatus: .idle, onConnectCLI: {}, claudeReadingAt: now.addingTimeInterval(-9 * 60), onBack: {}, page: page)
+                let view = SettingsView(settings: settings, hasCodex: true,
+                                        codexReadingAt: now.addingTimeInterval(-12 * 60), watchesCodex: true, onBack: {}, page: page)
                 write(renderInWindow(view, dark: false), to: dir.appendingPathComponent("settings\(name)\(lang).png"))
-                if page == .claude {  // 「官方读数」打开之后：查到了 / 命令行还没登录
-                    for (suffix, status) in [("-probe", ClaudeCLIProbeStatus.ok(at: now.addingTimeInterval(-9 * 60))),
-                                             ("-probe-login", .notLoggedIn)] {
-                        let probeView = SettingsView(settings: probeSettings, suggestedWeeklyReset: nil, estimation: estimation,
-                                                     hasCodex: true, codexReadingAt: now.addingTimeInterval(-12 * 60), watchesCodex: true,
-                                                     cliProbeStatus: status, onConnectCLI: {},
-                                                     claudeReadingAt: now.addingTimeInterval(-9 * 60),
-                                                     onBack: {}, page: .claude)
-                        write(renderInWindow(probeView, dark: false), to: dir.appendingPathComponent("settings\(suffix)\(lang).png"))
-                    }
-                }
                 if page == .general {
                     write(renderInWindow(view, dark: true), to: dir.appendingPathComponent("settings\(lang)-dark.png"))
                 }
             }
             // 没装桌面端：「什么时候出现」下面说明为什么一直显示
-            let noDesktop = SettingsView(settings: settings, suggestedWeeklyReset: nil, estimation: estimation, hasCodex: true,
+            let noDesktop = SettingsView(settings: settings, hasCodex: true,
                                          codexReadingAt: now.addingTimeInterval(-12 * 60), watchesCodex: true,
                                          canFollowApp: false, onBack: {})
             write(renderInWindow(noDesktop, dark: false), to: dir.appendingPathComponent("settings-nodesktop\(lang).png"))
@@ -297,7 +280,7 @@ enum PreviewRenderer {
                               quiet: 50 * 60)),
             ("limited", snapshot([window("five_hour", session, 5 * 3600, 100, official: 100, resetIn: 83 * 60, burn: 0),
                                   window("seven_day", weekly, week, 47, official: 47, resetIn: 4 * 86400 + 19 * 3600, burn: 0)])),
-            ("empty", UsageSnapshot(provider: .claude, windows: [], generatedAt: now, notes: [ClaudeProvider.missingHistoryNote],
+            ("empty", UsageSnapshot(provider: .claude, windows: [], generatedAt: now, notes: [ClaudeTiming.missingHistoryNote],
                                     hasData: false)),
             // 官方读数停在一天前（新版桌面端开着也可能停掉后台刷新），渲染时当作桌面端没开：底部提醒打开它
             ("stale", snapshot([window("five_hour", session, 5 * 3600, 4, official: nil, resetIn: 4 * 3600 + 10 * 60, burn: 3.6),

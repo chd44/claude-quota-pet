@@ -15,13 +15,6 @@ final class UsageStore: ObservableObject {
     /// 每次兜底刷新时走一下。宠物的心情和时间有关（刚恢复十分钟、闲了半小时），
     /// 读取一直出错时快照和错误信息都不变，靠它让菜单栏和面板照样重算
     @Published private(set) var tick = Date()
-    /// 「用命令行补官方读数」的状态，设置页上说明用；没有 Claude 数据源（演示模式）时是 nil
-    @Published private(set) var cliProbeStatus: ClaudeCLIProbeStatus?
-    private var cliProbe: CLIProbe?
-
-    /// 每次拿到某一家的新数据时回调（旧快照，新快照，是不是改设置引起的），用来发通知。
-    /// 改设置引起的变化（关掉实时估算掉到 0%、再打开又涨回去）不是真的用量变化：只更新提醒记录，不发提醒
-    var onUpdate: ((UsageSnapshot?, UsageSnapshot, _ settingsChanged: Bool) -> Void)?
 
     private let providers: [UsageProvider]
     private let settings: AppSettings
@@ -34,37 +27,16 @@ final class UsageStore: ObservableObject {
     private let gate = RefreshGate()
     /// 单调时钟：改系统时间、休眠不影响限频
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    /// 排着队或正在算的几家（和 gate 里的阶段一致，算完才去掉）
-    private var running: Set<ProviderID> = []
-    /// 改了设置、要按新设置重算的几家：下一次开始算的那次结果算「改设置引起的」。
-    /// 改设置时正在算的那次可能已经读到了新设置（另记在 settingsChangedRunning），也一样算
-    private var settingsChanged: Set<ProviderID> = []
-    private var settingsChangedRunning: Set<ProviderID> = []
     private var cancellables: Set<AnyCancellable> = []
 
     init(providers: [UsageProvider], settings: AppSettings) {
         self.providers = providers
         self.settings = settings
-        applyConfig(settings.providerConfig)
-        if let claude = providers.first(where: { $0 is ClaudeProvider }) as? ClaudeProvider, let archive = claude.cliArchive {
-            let probe = CLIProbe(settings: settings, archive: archive, desktopOrg: { claude.desktopOrg })
-            probe.onStatus = { [weak self] status in self?.cliProbeStatus = status }
-            probe.onReading = { [weak self] in self?.refresh([.claude]) }
-            cliProbe = probe
-            cliProbeStatus = probe.status
-        }
     }
 
-    /// 命令行的位置（找不到时设置页不给登录按钮）
-    var cliBinary: URL? { cliProbe?.binary }
-
-    /// 设置页上的一键「开启并登录」
-    func connectCLI() { cliProbe?.connect() }
-
-    /// 用户点了刷新：本机文件马上重读，打开了「用命令行补官方读数」的话也让命令行查一次
+    /// 用户点了刷新：本机文件马上重读
     func refreshNow() {
         refresh()
-        cliProbe?.requestNow()
     }
 
     /// 面板和菜单栏要显示的几家
@@ -92,25 +64,6 @@ final class UsageStore: ObservableObject {
 
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in self?.refresh() }
-            .store(in: &cancellables)
-
-        // 改了实时估算 / 自动学习 / 每周重置时间 / 命令行读数，立刻重算（只影响 Claude）
-        Publishers.CombineLatest4(settings.$liveEstimate, settings.$autoLearn, settings.$weeklyResetAnchor, settings.$claudeCLIProbe)
-            .dropFirst()
-            .sink { [weak self] live, learn, anchor, cli in
-                guard let self else { return }
-                applyConfig(AppSettings.providerConfig(liveEstimate: live, autoLearn: learn, weeklyResetAnchor: anchor,
-                                                       useCLIReadings: cli))
-                settingsChanged.insert(.claude)
-                if running.contains(.claude) { settingsChangedRunning.insert(.claude) }
-                refresh([.claude])
-            }
-            .store(in: &cancellables)
-
-        // 打开「用命令行补官方读数」：马上查一次，设置页上就有结果
-        settings.$claudeCLIProbe
-            .dropFirst()
-            .sink { [weak self] on in self?.cliProbe?.settingChanged(on: on) }
             .store(in: &cancellables)
 
         // 换了界面语言：快照里的窗口名、说明文字要用新语言重算
@@ -169,45 +122,32 @@ final class UsageStore: ObservableObject {
     /// 交给后台队列：轮到它、真正开始算的时候才记开始时间（限频从这里起算，排队的时间不算）
     private func launch(_ id: ProviderID) {
         guard let provider = providers.first(where: { $0.id == id }) else { return }
-        running.insert(id)
-        let afterSettings = settingsChanged.remove(id) != nil
         let gate = gate
         queue.async { [weak self] in
             gate.began(id, now: ProcessInfo.processInfo.systemUptime)
             let result = Result { try provider.snapshot(now: Date()) }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.finish(id, result, afterSettings: afterSettings) }
+                MainActor.assumeIsolated { self?.finish(id, result) }
             }
         }
     }
 
-    private func finish(_ id: ProviderID, _ result: Result<UsageSnapshot, Error>, afterSettings: Bool) {
-        running.remove(id)
-        let settingsChange = settingsChangedRunning.remove(id) != nil || afterSettings
+    private func finish(_ id: ProviderID, _ result: Result<UsageSnapshot, Error>) {
         switch result {
         case .success(let new):
             let old = snapshot(for: id)
-            // 要在 snapshots 赋值之前记好：订阅者收到新快照时会来读。改设置引起的掉到 0% 不算「刚恢复」
-            memory[id] = (memory[id] ?? PetMemory()).updated(from: settingsChange ? nil : old, to: new, now: new.generatedAt)
+            // 要在 snapshots 赋值之前记好：订阅者收到新快照时会来读
+            memory[id] = (memory[id] ?? PetMemory()).updated(from: old, to: new, now: new.generatedAt)
             let next = providers.compactMap { $0.id == id ? new : snapshot(for: $0.id) }
             if next != snapshots { snapshots = next }
             if errors[id] != nil { errors[id] = nil }
-            onUpdate?(old, new, settingsChange)
-            if id == .claude { cliProbe?.consider(new) }
         case .failure(let error):
             if errors[id] != error.localizedDescription { errors[id] = error.localizedDescription }
-            if settingsChange { settingsChanged.insert(id) }  // 这次没算出来，下一次成功的还算改设置引起的
         }
         switch gate.finished(id, now: uptime) {
         case .none: break
         case .runNow: launch(id)
         case .after(let delay, let token): arm(.after(delay, token: token), for: id)
-        }
-    }
-
-    private func applyConfig(_ config: ClaudeProvider.Config) {
-        for case let provider as ClaudeProvider in providers {
-            provider.config = config
         }
     }
 }

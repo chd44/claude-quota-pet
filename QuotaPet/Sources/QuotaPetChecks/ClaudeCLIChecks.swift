@@ -1,5 +1,6 @@
 import Foundation
 import QuotaPetCore
+import QuotaPetLegacy
 
 /// 官方 Claude Code CLI /usage：终端还原、画面识别、面板解析、过期规则。全部是合成的终端输出。
 func checkClaudeCLIUsage() {

@@ -32,12 +32,16 @@ public struct PetMemory: Equatable, Sendable {
     /// 不留一段时间，心情就会跟着来回跳。要比兜底刷新的间隔（一分钟）长
     static let hold: TimeInterval = 180
 
+    /// 额度恢复了：上次看到用了六成以上，现在掉到了 5% 以下（没怎么用就重置的不值得说）。
+    /// 原来定义在 UsageAlerts（提醒，属于估算时代的代码），宠物心情也用它，所以放在这里
+    public static func recovered(from last: Double, to percent: Double) -> Bool { percent < 5 && last >= 60 }
+
     /// 拿到这家的新快照后记成什么样。now 是快照的时间
     public func updated(from old: UsageSnapshot?, to new: UsageSnapshot, now: Date) -> PetMemory {
         var next = self
         // 和「额度恢复」提醒同一个标准：从六成以上掉到了 5% 以下
         if let old, let window = new.windows.first(where: { window in
-            old.window(window.id).map { UsageAlerts.recovered(from: $0.percent, to: window.percent) } ?? false
+            old.window(window.id).map { Self.recovered(from: $0.percent, to: window.percent) } ?? false
         }) {
             next.recovery = Recovery(at: now, window: window.id)
         }

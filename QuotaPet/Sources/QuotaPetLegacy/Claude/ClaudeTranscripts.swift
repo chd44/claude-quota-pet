@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// Claude Code 的一次 API 响应
 public struct ClaudeRequest: Equatable, Sendable {
@@ -158,19 +159,6 @@ public final class ClaudeTranscriptScanner {
         }
     }
 
-    private static let isoFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
-    private static let isoPlain: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    static func parseDate(_ string: String) -> Date? {
-        isoFractional.date(from: string) ?? isoPlain.date(from: string)
-    }
+    /// 见 ISODate.parse
+    static func parseDate(_ string: String) -> Date? { ISODate.parse(string) }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 public enum ModelFamily: String, CaseIterable, Codable, Sendable {
     case fable, opus, sonnet, haiku

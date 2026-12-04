@@ -71,7 +71,9 @@ make relay-previews
 
 在有图形会话的 Mac 上，先用 `make app` 打包，然后运行 `python3 scripts/check-launch-activation.py --run-gui`，可验证随包助手能够冷启动测试 App，并向已打开的同一进程递送第二次终端唤起事件。测试只使用临时 App。
 
-`make check` 依次运行 Swift debug 可执行自检（`swift run QuotaPetChecks`）、运行时 XCTest（`swift test`）和 shell 集成测试，使用 `@testable import`，不要加 `-c release`。只有 Command Line Tools、没有 XCTest 时，`swift test` 会失败，可单独运行另外两项，并说明运行测试没跑。隔离构建目录宜放在本目录 `.build/` 下，便于图片资源发现。运行前先检查仓库的 `CLAUDE.md` 与当前脚本。
+`make check` 依次运行 Swift debug 可执行自检（`swift run QuotaPetChecks`）、运行时 XCTest（`swift test`）、shell 集成测试和历史代码隔离检查（`scripts/check-legacy-imports.py`），使用 `@testable import`，不要加 `-c release`。只有 Command Line Tools、没有 XCTest 时，`swift test` 会失败，可单独运行其余三项，并说明运行测试没跑。
+
+历史估算链路（本机日志估算、换算率学习、命令行补查、用量提醒）在单独的 target `QuotaPetLegacy`，只给 `QuotaPetChecks` 用；App（含演示模式和预览）不依赖它，隔离检查拦住 App、Core、启动助手和运行测试里的任何 import。隔离构建目录宜放在本目录 `.build/` 下，便于图片资源发现。运行前先检查仓库的 `CLAUDE.md` 与当前脚本。
 
 `make app` 生成 `build/QuotaPet.app`，不等于安装或启动。`make install` 是显式安装流程，会替换目标位置的旧 App 并打开新版；先查看 Makefile，不能把它当成无副作用的编译命令。`make release` 生成通用 zip，并要求干净工作树与隐私检查；未获请求不要发布。
 

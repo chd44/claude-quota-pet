@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// 其他端用量：官方读数涨了、本机 Claude Code 日志却解释不了的部分，也就是网页、手机、桌面端聊天等的用量。
 ///

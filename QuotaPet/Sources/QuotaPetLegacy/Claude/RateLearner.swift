@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// 从区间记录里学「多少美元的额度加权花费 ≈ 1% 额度」。
 ///

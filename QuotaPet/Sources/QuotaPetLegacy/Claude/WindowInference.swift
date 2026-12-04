@@ -1,15 +1,5 @@
 import Foundation
-
-/// 某个窗口（5 小时 / 每周）的一条官方读数
-public struct UsageSample: Equatable, Sendable {
-    public var time: Date
-    public var value: Double
-
-    public init(time: Date, value: Double) {
-        self.time = time
-        self.value = value
-    }
-}
+import QuotaPetCore
 
 public struct InferredWindow: Equatable, Sendable {
     public var start: Date
@@ -39,8 +29,8 @@ public struct WindowInferenceResult: Equatable, Sendable {
 /// 每周额度按固定时间重置（fixedCadence），不管有没有用：看到过一次重置之后，就按它每 7 天重置一次，
 /// 不再按第一次使用推。还没看到过重置时只能按上面的规则推，会偏晚（比如一周前几天没用）。
 public enum WindowInference {
-    /// 桌面端大约每 15 分钟记一次
-    public static let sampleSpacing: TimeInterval = 15 * 60
+    /// 桌面端大约每 15 分钟记一次（定义在 ClaudeTiming）
+    public static let sampleSpacing: TimeInterval = ClaudeTiming.sampleSpacing
 
     struct Anchor {
         let after: Date      // 重置发生在 (after, by] 之间

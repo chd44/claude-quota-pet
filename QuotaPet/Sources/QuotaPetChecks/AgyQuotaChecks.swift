@@ -1,5 +1,6 @@
 import Foundation
 import QuotaPetCore
+import QuotaPetLegacy
 
 func checkAgyQuotaParser() {
     // Synthetic values in the observed official layout (agy 1.5.15: Argon 并入 Gemini 组); no real account fixture.

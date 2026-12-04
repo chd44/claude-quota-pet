@@ -1,5 +1,6 @@
 import Foundation
 @testable import QuotaPetCore
+@testable import QuotaPetLegacy
 
 func lifecycleChecks() {
     check(LaunchModeTransition.shouldDisablePrevious(enabling: true, succeeded: true, active: true, needsApproval: false), "Active newly selected mode replaces previous mode")

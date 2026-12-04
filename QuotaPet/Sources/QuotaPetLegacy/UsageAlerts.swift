@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// 用量提醒：跨过阈值、照最近的速度快用完了、额度恢复了。每个窗口每个周期，每个阈值和「快用完」各只提醒一次。
 /// 进了新的周期（用量掉到 5% 以下，或者重置时间往后跳了半个窗口以上）就重新开始算。
@@ -150,8 +151,8 @@ public enum UsageAlerts {
         }
     }
 
-    /// 额度恢复了：上次看到用了六成以上，现在掉到了 5% 以下（没怎么用就重置的不值得说）
-    public static func recovered(from last: Double, to percent: Double) -> Bool { percent < 5 && last >= 60 }
+    /// 额度恢复了（定义在 PetMemory.recovered）
+    public static func recovered(from last: Double, to percent: Double) -> Bool { PetMemory.recovered(from: last, to: percent) }
 
     public static func title(_ alert: Alert, window: UsageWindow, provider: ProviderID) -> String {
         let name = provider.displayName

@@ -1,4 +1,5 @@
 import Foundation
+import QuotaPetCore
 
 /// Claude 额度：官方读数（桌面端；用户打开时还有官方命令行查到的）+ 本机 Claude Code 日志实时估算 + 日志里的限流消息。
 /// 这个类自己只读本机文件，不联网、不读凭据：命令行的读数是 App 另外存进文件的（见 ClaudeCLIReadings）。
@@ -18,8 +19,8 @@ public final class ClaudeProvider: UsageProvider, @unchecked Sendable {
 
     public static let sessionDuration: TimeInterval = 5 * 3600
     public static let weekDuration: TimeInterval = 7 * 86400
-    /// 官方读数多久没来算停了：桌面端每 15 分钟记一次，连着错过两次
-    public static let staleAfter: TimeInterval = 3 * WindowInference.sampleSpacing
+    /// 官方读数多久没来算停了（定义在 ClaudeTiming）
+    public static let staleAfter: TimeInterval = ClaudeTiming.staleAfter
     /// 限流消息里没有账号信息，Claude Code 和桌面端登的可能不是同一个账号。所以同一个窗口里有官方读数时要对得上：
     /// 限流之后的读数，或者限流之前的读数 + 之间本机的用量，至少要到这么多。同一个账号撞线时这里接近 100
     /// （给本机看不到的网页 / 手机用量和估算误差留 25 个点）；别的账号撞线时很难刚好这么高
@@ -28,10 +29,7 @@ public final class ClaudeProvider: UsageProvider, @unchecked Sendable {
     /// 对不上也说明不了是别的账号，就不拿它否定限流消息
     static let limitEvidenceMaxAge: TimeInterval = staleAfter
 
-    public static var missingHistoryNote: String {
-        tr("没找到 Claude 桌面端的额度记录。装好并登录 Claude 桌面端后，它每 15 分钟会记一次官方额度。",
-           "No usage history from the Claude desktop app yet. Once it's installed and signed in, it records your official usage every 15 minutes.")
-    }
+    public static var missingHistoryNote: String { ClaudeTiming.missingHistoryNote }
 
     public let id = ProviderID.claude
     public let pollInterval: TimeInterval = 60

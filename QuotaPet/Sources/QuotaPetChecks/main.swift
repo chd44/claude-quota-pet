@@ -3,6 +3,7 @@
 import Foundation
 import ImageIO
 @testable import QuotaPetCore
+@testable import QuotaPetLegacy
 
 var passed = 0
 var failed = 0
