@@ -126,8 +126,8 @@ public struct AgyQuotaPresentation: Sendable {
 
 /// The number beside the menu-bar pet: the tightest official used percentage, only when it is reliable.
 public enum MenuBarPercent {
-    public static func text(usedPercent: Double?, mode: MenuBarTextMode) -> String? {
-        guard mode != .petOnly, let used = usedPercent, used.isFinite else { return nil }
+    public static func text(usedPercent: Double?) -> String? {
+        guard let used = usedPercent, used.isFinite else { return nil }
         return Fmt.percent(min(max(used, 0), 100))
     }
 }

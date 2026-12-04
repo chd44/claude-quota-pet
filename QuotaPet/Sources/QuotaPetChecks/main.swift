@@ -1839,7 +1839,8 @@ do {
     check(MenuBarText.make(snap, mode: .session, now: at(25, 12)).text == "27%", "只显示 5 小时")
     check(MenuBarText.make(snap, mode: .sessionAndWeekly, now: at(25, 12)).text == "27% · 81%", "5 小时 + 每周")
     check(MenuBarText.make(snap, mode: .tightest, now: at(25, 12)).text == "81%", "最紧张的窗口")
-    check(MenuBarText.make(snap, mode: .petOnly, now: at(25, 12)).text == "", "只显示宠物")
+    check(MenuBarTextMode(rawValue: "petOnly") == nil && MenuBarTextMode.allCases.map(\.rawValue) == ["session", "sessionAndWeekly", "tightest"],
+          "没有「仅宠物」选项：旧设置里的 petOnly 读不出来，回到默认")
     var limited = snap
     limited.windows[0].percent = 100
     limited.windows[0].resetsAt = at(25, 13, 23)

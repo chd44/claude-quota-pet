@@ -166,7 +166,7 @@ func checkAgyPanelWindows() {
     let tight = afterTightReset.windows.first { $0.id == "Claude / GPT · 五小时" }
     check(tight?.usedPercent == nil && tight?.remainingPercent == nil, "过了重置点的那张卡片单独回到未知")
     check(afterTightReset.windows.first { $0.id == "Gemini · 每周" }?.usedPercent == 37.5, "没到重置点的窗口不受影响")
-    check(MenuBarPercent.text(usedPercent: afterTightReset.usedPercent, mode: .tightest) == nil, "未知时菜单栏不显示数字")
+    check(MenuBarPercent.text(usedPercent: afterTightReset.usedPercent) == nil, "未知时菜单栏不显示数字")
 
     let expired = AgyQuotaPresentation(reading: reading, now: now.addingTimeInterval(AgyRefreshPolicy.interval + 1))
     check(expired.windows.isEmpty && expired.usedPercent == nil, "读数过期后所有窗口都不再显示百分比")
@@ -183,9 +183,8 @@ func checkAgyPanelWindows() {
     check(legacyPresentation.windows.count == 1 && legacyPresentation.windows[0].usedPercent == 60
           && legacyPresentation.windows[0].isTightest, "没有窗口列表时用最紧张字段补一张卡片")
 
-    check(MenuBarPercent.text(usedPercent: 82.4, mode: .tightest) == Fmt.percent(82.4), "菜单栏显示已用百分比")
-    check(MenuBarPercent.text(usedPercent: 82.4, mode: .petOnly) == nil, "仅宠物模式不显示数字")
-    check(MenuBarPercent.text(usedPercent: 120, mode: .session) == Fmt.percent(100), "菜单栏数字不超过 100%")
+    check(MenuBarPercent.text(usedPercent: 82.4) == Fmt.percent(82.4), "菜单栏显示已用百分比")
+    check(MenuBarPercent.text(usedPercent: 120) == Fmt.percent(100), "菜单栏数字不超过 100%")
 
     check(OfficialPetChoice.antigravity.entry == .antigravity, "agy 形象属于 agy 页")
     check(PetStyle.claudeChoices.allSatisfy { OfficialPetChoice(rawValue: $0.rawValue)!.entry == .claude }, "Claude 形象属于 Claude 页")
@@ -216,7 +215,7 @@ func checkAgyPrimaryAndStates() {
     check(p.usedPercent == 66, "最紧张字段仍是所有窗口里最紧张的（Claude / GPT 每周 66%）")
     check(p.primaryWindow?.id == "Gemini · 每周" && p.primaryUsedPercent == 48, "agy 以 Gemini 组为准：取这组里用得最多的窗口")
     check(p.primaryMood == .energetic, "宠物表情按 Gemini 的 48%")
-    check(MenuBarPercent.text(usedPercent: p.primaryUsedPercent, mode: .tightest) == Fmt.percent(48), "菜单栏显示 Gemini 的数字")
+    check(MenuBarPercent.text(usedPercent: p.primaryUsedPercent) == Fmt.percent(48), "菜单栏显示 Gemini 的数字")
     let noGemini = AgyQuotaReading(status: .available, remainingPercent: 30, groupName: "Claude / GPT · 每周", checkedAt: now,
                                    groupTitle: "Claude / GPT", windowTitle: "每周",
                                    windows: [.init(group: "Claude / GPT", window: "每周", remainingPercent: 30)])

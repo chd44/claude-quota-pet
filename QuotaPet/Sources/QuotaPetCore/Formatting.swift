@@ -89,15 +89,14 @@ public enum Fmt {
     }
 }
 
-/// 菜单栏上宠物旁边显示什么
+/// 菜单栏上宠物旁边显示什么。没有「仅宠物」：旧设置里存的 petOnly 读不出来，回到默认的「5 小时」
 public enum MenuBarTextMode: String, CaseIterable, Identifiable, Sendable {
-    case petOnly, session, sessionAndWeekly, tightest
+    case session, sessionAndWeekly, tightest
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .petOnly: return tr("仅宠物", "Pet only")
         case .session: return tr("5 小时", "5-hour")
         case .sessionAndWeekly: return tr("5h + 周", "5h + week")
         case .tightest: return tr("最紧张", "Highest")
@@ -119,7 +118,6 @@ public enum MenuBarText {
         }
         var shown: [UsageWindow]
         switch mode {
-        case .petOnly: return ("", 0)
         case .session: shown = [snap.window("five_hour")].compactMap { $0 }
         case .sessionAndWeekly: shown = [snap.window("five_hour"), snap.window("seven_day")].compactMap { $0 }
         case .tightest: shown = [snap.tightest].compactMap { $0 }

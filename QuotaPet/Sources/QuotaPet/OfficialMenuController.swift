@@ -538,9 +538,6 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             row.state = choice == settings.officialPetChoice ? .on : .off
             row.image = artwork(file: choice.menuFile, points: 22)
         }
-        let percent = action(tr("菜单栏显示已用百分比", "Show used percentage in menu bar"), #selector(toggleMenuBarPercent), in: menu)
-        percent.state = settings.menuBarText == .petOnly ? .off : .on
-        percent.toolTip = tr("有可靠的官方读数时显示（目前只有 agy）", "Shown when a reliable official reading exists (currently agy only)")
         let startup = submenu(tr("启动方式", "Startup"), in: menu)
         let desktop = action(tr("随 Claude 或 Codex 桌面端启动", "Start with Claude or Codex desktop"),
                              #selector(toggleDesktop), in: startup)
@@ -594,7 +591,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         let pet = artwork(file: choice.file(mood: mood, panel: false), points: 22)
         let text: String?, level: Double, limited: Bool
         if entry == .antigravity {
-            text = MenuBarPercent.text(usedPercent: presentation.primaryUsedPercent, mode: settings.menuBarText)
+            text = MenuBarPercent.text(usedPercent: presentation.primaryUsedPercent)
             level = presentation.primaryUsedPercent ?? 0
             limited = level >= 100
         } else {
@@ -938,10 +935,6 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         }
     }
 
-    @objc private func toggleMenuBarPercent() {
-        settings.menuBarText = settings.menuBarText == .petOnly ? .tightest : .petOnly
-    }
-
     @objc private func toggleDesktop() {
         settings.desktopAutoLaunch.toggle()
         if let issue = settings.desktopAutoLaunchError {
@@ -1014,7 +1007,6 @@ enum MenuBarLayout {
     static func width(mode: MenuBarTextMode) -> CGFloat {
         let samples: [String]
         switch mode {
-        case .petOnly: return petSize + inset * 2
         case .session, .tightest: samples = ["100%"]
         case .sessionAndWeekly: samples = ["100% · 100%"]
         }
