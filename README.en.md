@@ -30,11 +30,12 @@
 3. Once the pet appears in the menu bar, left-click for quotas and right-click for the menu. To see a service, install and sign in to its official CLI (Claude Code / Codex / agy); services that aren't set up show as unknown.
 4. If the Claude or agy CLI is missing, not set up yet or signed out, that service's quota card offers **Install guide** and **Copy start command**: install it, paste the command into Terminal, sign in, and QuotaPet detects it and reads your quota without a relaunch. The Antigravity desktop app alone is not enough; agy needs its official CLI. QuotaPet never installs anything or signs in for you.
 
-When a new version is out, an update button appears in the panel; one click downloads, verifies and installs it.
+When a new version is out, an update button appears in the panel; one click downloads, verifies and installs it. The check only confirms that the download matches this repository's GitHub release and that its signature is intact; it is not a substitute for Apple notarization or developer identity verification.
 
 ## Privacy
 
-- **Never reads** your credentials or conversation content. To tell which service you're using it looks only at file metadata such as write times and sizes.
+- **Never reads** your credentials.
+- **Keeps no conversation content**: to tell which service you're using, it looks only at file metadata such as write times and sizes for Claude; for agy it also reads the source, type and time that precede the content in step logs, never parsing the content; for Codex it parses each session-log line as JSON and keeps only the event type, time and the quota fields the server reports. Message text from any service is never stored or shown.
 - **Never sends** requests to a model or calls private endpoints.
 - **Its only network access**: at most once a day it asks GitHub for this repository's latest version number, sending nothing about your Mac. You can turn this off in Settings.
 - Everything is open source. “Full behaviour details” below lists exactly which files are read and how often.
