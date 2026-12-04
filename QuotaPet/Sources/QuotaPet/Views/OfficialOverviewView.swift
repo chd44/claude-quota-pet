@@ -132,7 +132,7 @@ struct OfficialOverviewView: View {
                     agyLinks  // 没读数时才把官方入口摆出来；有读数时在页脚
                 } else {
                     VStack(spacing: 10) {
-                        ForEach(AgyGroup.of(agy.windows)) { AgyGroupCard(group: $0, now: now) }
+                        ForEach(AgyGroup.of(agy.windows, fiveHourDisabled: agy.fiveHourDisabledGroups)) { AgyGroupCard(group: $0, now: now) }
                     }
                 }
             case .claude, .codex:
@@ -820,8 +820,10 @@ struct AgyGroup: Identifiable {
     var id: String { name }
     var name: String
     var windows: [AgyQuotaPresentation.WindowState]
+    /// 官方写明这组五小时限制暂不适用：卡片顶部补一行说明，代替没有百分比的五小时窗口
+    var fiveHourDisabled = false
 
-    static func of(_ windows: [AgyQuotaPresentation.WindowState]) -> [AgyGroup] {
+    static func of(_ windows: [AgyQuotaPresentation.WindowState], fiveHourDisabled: [String] = []) -> [AgyGroup] {
         var groups: [AgyGroup] = []
         for window in windows {
             if let index = groups.firstIndex(where: { $0.name == window.group }) {
@@ -834,6 +836,7 @@ struct AgyGroup: Identifiable {
         return groups.map { group in
             var group = group
             group.windows.sort { ($0.window == "五小时" ? 0 : 1) < ($1.window == "五小时" ? 0 : 1) }
+            group.fiveHourDisabled = fiveHourDisabled.contains(group.name)
             return group
         }
     }
@@ -848,11 +851,34 @@ struct AgyGroupCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(group.name)
                 .font(.system(size: 12, weight: .semibold))
+            if group.fiveHourDisabled { AgyDisabledFiveHourRow() }
             ForEach(group.windows) { AgyWindowRow(window: $0, now: now) }
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// 官方 /usage 在这组每周额度用完时不给五小时百分比，只写明五小时限制暂不适用：照原话说明，不画进度条
+struct AgyDisabledFiveHourRow: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(tr("五小时窗口", "5-hour window"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(tr("暂不适用", "Not in effect"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            Text(tr("这组的每周额度已用完", "This group’s weekly limit is used up"))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

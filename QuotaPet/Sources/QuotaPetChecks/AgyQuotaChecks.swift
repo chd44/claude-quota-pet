@@ -82,6 +82,22 @@ func checkAgyQuotaParser() {
     check(exhausted.windows.map { $0.group + "|" + $0.window } == ["Gemini|每周", "Gemini|五小时", "Claude / GPT|每周"],
           "agy 停用的五小时窗口不编造百分比")
     check(exhausted.resetsAt == now.addingTimeInterval(72 * 3600 + 15 * 60), "agy 停用说明后的刷新时间不改写上一个窗口")
+    check(exhausted.fiveHourDisabledGroups == ["Claude / GPT"] && reading.fiveHourDisabledGroups == nil, "agy 读数记下哪一组的五小时限制官方写明暂不适用")
+    check(AgyQuotaPresentation(reading: exhausted, now: now.addingTimeInterval(60)).fiveHourDisabledGroups == ["Claude / GPT"],
+          "agy 面板在五小时停用的那组补说明")
+    let weeklyReset = AgyQuotaReading(status: .available, remainingPercent: 0, groupName: "Claude / GPT · 每周", checkedAt: now,
+                                      groupTitle: "Claude / GPT", windowTitle: "每周",
+                                      windows: exhausted.windows.map { .init(group: $0.group, window: $0.window, remainingPercent: $0.remainingPercent,
+                                                                              resetsAt: $0.group == "Claude / GPT" ? now.addingTimeInterval(120) : nil) },
+                                      fiveHourDisabledGroups: ["Claude / GPT"])
+    check(AgyQuotaPresentation(reading: weeklyReset, now: now.addingTimeInterval(60)).fiveHourDisabledGroups == ["Claude / GPT"]
+          && AgyQuotaPresentation(reading: weeklyReset, now: now.addingTimeInterval(180)).fiveHourDisabledGroups.isEmpty,
+          "agy 每周窗口过了重置时间，「暂不适用」说明随之去掉")
+    if let old = try? JSONEncoder().encode(reading), var object = try? JSONSerialization.jsonObject(with: old) as? [String: Any] {
+        object.removeValue(forKey: "fiveHourDisabledGroups")
+        let decoded = (try? JSONSerialization.data(withJSONObject: object)).flatMap { try? JSONDecoder().decode(AgyQuotaReading.self, from: $0) }
+        check(decoded?.windows.count == 4 && decoded?.fiveHourDisabledGroups == nil, "agy 旧版本缓存的读数（没有停用组字段）照常读出")
+    } else { check(false, "agy 读数能编码成 JSON") }
     let probeTerminal = { (text: String) -> VirtualTerminal in
         var terminal = VirtualTerminal(rows: 70, columns: 220); terminal.feed(Data(text.replacingOccurrences(of: "\n", with: "\r\n").utf8)); return terminal
     }

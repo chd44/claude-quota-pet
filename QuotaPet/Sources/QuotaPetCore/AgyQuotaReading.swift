@@ -23,11 +23,14 @@ public struct AgyQuotaReading: Codable, Sendable {
     public let message: String
     /// Every window the official panel listed; the tightest fields above summarise these.
     public let windows: [Window]
-    public init(status: Status, remainingPercent: Double? = nil, groupName: String? = nil, checkedAt: Date = Date(), message: String = "", groupTitle: String? = nil, windowTitle: String? = nil, resetsAt: Date? = nil, windows: [Window] = []) {
+    /// 官方写明「五小时限制暂不适用」的模型组，按面板顺序；可选，旧缓存里没有这一项也能读
+    public let fiveHourDisabledGroups: [String]?
+    public init(status: Status, remainingPercent: Double? = nil, groupName: String? = nil, checkedAt: Date = Date(), message: String = "", groupTitle: String? = nil, windowTitle: String? = nil, resetsAt: Date? = nil, windows: [Window] = [], fiveHourDisabledGroups: [String]? = nil) {
         self.status = status; self.remainingPercent = remainingPercent; self.groupName = groupName
         self.checkedAt = checkedAt; self.message = message
         self.groupTitle = groupTitle; self.windowTitle = windowTitle; self.resetsAt = resetsAt
         self.windows = windows
+        self.fiveHourDisabledGroups = fiveHourDisabledGroups
     }
 }
 
@@ -99,6 +102,7 @@ public enum AgyQuotaParser {
         var unpairedPercent = false
         /// 官方明确写了停用的窗口：没有百分比，也不当作缺项
         var disabled: Set<String> = []
+        var disabledGroups: [String] = []
         /// 停用说明之后的「Refreshes in」不属于上一个有百分比的窗口
         var afterDisabled = false
         for line in plain.components(separatedBy: .newlines) {
@@ -125,7 +129,7 @@ public enum AgyQuotaParser {
             else if text == "five hour limit remaining" { window = "五小时" }
             let squeezed = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             if let group, window != "每周", fiveHourDisabledMarkers.contains(where: { squeezed.contains($0) }) {
-                disabled.insert(group + " · 五小时"); window = nil; afterDisabled = true; continue
+                if disabled.insert(group + " · 五小时").inserted { disabledGroups.append(group) }; window = nil; afterDisabled = true; continue
             }
             guard trimmed.contains("%") else { continue }
             // Only the bar line immediately following an explicit remaining label.
@@ -144,6 +148,7 @@ public enum AgyQuotaParser {
             return .init(status: .unknown, checkedAt: now, message: "官方额度格式未确认，未推算百分比")
         }
         return .init(status: .available, remainingPercent: tightest.0, groupName: tightest.1 + " · " + tightest.2, checkedAt: now, message: "官方 CLI 剩余额度", groupTitle: tightest.1, windowTitle: tightest.2, resetsAt: tightest.3,
-                     windows: candidates.map { AgyQuotaReading.Window(group: $0.1, window: $0.2, remainingPercent: $0.0, resetsAt: $0.3) })
+                     windows: candidates.map { AgyQuotaReading.Window(group: $0.1, window: $0.2, remainingPercent: $0.0, resetsAt: $0.3) },
+                     fiveHourDisabledGroups: disabledGroups.isEmpty ? nil : disabledGroups)
     }
 }

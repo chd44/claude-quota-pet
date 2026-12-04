@@ -152,7 +152,8 @@ enum OfficialPreviews {
         let top = windows[2]
         return AgyQuotaReading(status: .available, remainingPercent: top.remainingPercent,
                                groupName: top.group + " · " + top.window, checkedAt: now.addingTimeInterval(-4 * 60), message: "",
-                               groupTitle: top.group, windowTitle: top.window, resetsAt: top.resetsAt, windows: windows)
+                               groupTitle: top.group, windowTitle: top.window, resetsAt: top.resetsAt, windows: windows,
+                               fiveHourDisabledGroups: ["Claude / GPT"])
     }
 
     /// 合成的 Claude（CLI /usage 读数，带 30 分钟前的一次用来算速度）和 Codex（日志里带重置时间的读数）

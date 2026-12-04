@@ -18,6 +18,8 @@ public struct AgyQuotaPresentation: Sendable {
     public let validUntil: Date?
     /// Every window of a fresh, complete reading in official order; empty when unknown.
     public let windows: [WindowState]
+    /// 官方写明五小时限制暂不适用、且这组每周窗口还在有效期内的模型组：面板在这组里补一行说明
+    public let fiveHourDisabledGroups: [String]
     public func nextUpdateDelay(defaultDelay: TimeInterval, now: Date) -> TimeInterval {
         // Any window reaching its own reset turns that card unknown, so wake then too.
         let changes = ([validUntil] + windows.map(\.resetsAt)).compactMap { $0 }.filter { $0 > now }
@@ -87,6 +89,7 @@ public struct AgyQuotaPresentation: Sendable {
             usedPercent = nil
             validUntil = nil
             windows = []
+            fiveHourDisabledGroups = []
             return
         }
         let tightestIndex = reading.windows.firstIndex {
@@ -104,6 +107,11 @@ public struct AgyQuotaPresentation: Sendable {
                                usedPercent: valid ? 100 - window.remainingPercent : nil,
                                remainingPercent: valid ? window.remainingPercent : nil,
                                resetsAt: window.resetsAt, isTightest: reading.windows.isEmpty || index == tightestIndex)
+        }
+        // 每周窗口过了重置时间，「每周额度已用完」就不再成立，说明行随之去掉
+        let windows = self.windows
+        fiveHourDisabledGroups = (reading.fiveHourDisabledGroups ?? []).filter { group in
+            windows.contains { $0.group == group && $0.window == "每周" && $0.usedPercent != nil }
         }
         let deadline = min(reading.checkedAt.addingTimeInterval(AgyRefreshPolicy.interval), reading.resetsAt ?? .distantFuture)
         guard now < deadline else {
