@@ -40,11 +40,11 @@ public enum AgyQuotaParser {
     static let signInMarkers = ["not signed in", "sign in to", "log in to", "select login method", "not logged in", "please run /login"]
     static let startupLoginMarkers = ["select login method", "please sign in", "sign in to", "log in to", "please run /login", "not logged in"]
     static let confirmMarkers = ["do you trust", "enter confirm", "permission required"]
-    /// 某组每周额度用完时，五小时窗口据报不画进度条，改写
+    /// 某组每周额度用完时，五小时窗口不画进度条，改写
     /// 「Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply.」
-    /// （取自外部修复构建里的标记，版式尚未对照真实画面核实）。
+    /// （已对照 2026-12-05 agy 1.5.24 真实画面核实，见 AgyQuotaChecks.swift）。
     /// 这句话本身就是官方对该组五小时窗口的明确说明：出现在某组里（「Five Hour Limit Remaining」标签之下，
-    /// 或官方不画这个标签时直接出现在组内）就算这一组的五小时窗口停用；每周标签下还没给出进度条时出现则不算
+    /// 或官方不画这个标签时直接出现在组内，含窄容器跨行折行）就算这一组的五小时窗口停用；每周标签下还没给出进度条时出现则不算
     static let fiveHourDisabledMarkers = ["the 5-hour limit does not currently apply"]
 
     /// 启动阶段（还没发 /usage）就已经明确停在登录交互界面（不含启动横幅里瞬时的 "You are currently not signed in"）
@@ -105,33 +105,64 @@ public enum AgyQuotaParser {
         var disabledGroups: [String] = []
         /// 停用说明之后的「Refreshes in」不属于上一个有百分比的窗口
         var afterDisabled = false
+        /// 同一组内可能跨多行折行的停用说明缓冲（遇到空行、换组、标签或进度条立即清空）
+        var disabledBuffer = ""
         for line in plain.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { disabledBuffer = ""; continue }
             let text = trimmed.lowercased()
-            if text == "gemini models" { group = "Gemini"; window = nil }
-            else if text == "claude and gpt models" { group = "Claude / GPT"; window = nil }
-            // agy 1.5.15 起 Argon 并入 GEMINI MODELS 组（只在「Models within this group」里列名，不单独计额度）；
-            // 下面两条只为还没更新的旧版 CLI 保留它单独的每周窗口
-            else if text.contains("argon") && trimmed == trimmed.uppercased() { group = "Gemini Argon"; window = nil }
-            else if trimmed == trimmed.uppercased(), trimmed.range(of: "[A-Z]", options: .regularExpression) != nil { group = nil; window = nil }
-            if text == "gemini 4 argon weekly limit" { group = "Gemini Argon"; window = "每周" }
+            if text == "gemini models" {
+                group = "Gemini"; window = nil; afterDisabled = false; disabledBuffer = ""; continue
+            } else if text == "claude and gpt models" {
+                group = "Claude / GPT"; window = nil; afterDisabled = false; disabledBuffer = ""; continue
+            } else if text.contains("argon") && trimmed == trimmed.uppercased() {
+                // agy 1.5.15 起 Argon 并入 GEMINI MODELS 组（只在「Models within this group」里列名，不单独计额度）；
+                // 下面两条只为还没更新的旧版 CLI 保留它单独的每周窗口
+                group = "Gemini Argon"; window = nil; afterDisabled = false; disabledBuffer = ""; continue
+            }
+            if text == "gemini 4 argon weekly limit" {
+                group = "Gemini Argon"; window = "每周"; afterDisabled = false; disabledBuffer = ""; continue
+            }
+            if text == "weekly limit remaining" {
+                window = "每周"; disabledBuffer = ""; continue
+            } else if text == "five hour limit remaining" {
+                window = "五小时"; disabledBuffer = ""; continue
+            }
+            let prose = text.trimmingCharacters(in: CharacterSet(charactersIn: "│| \t"))
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            let looksLikeUnknownGroupHeader = trimmed == trimmed.uppercased()
+                && trimmed.range(of: "[A-Z]", options: .regularExpression) != nil
+                && !trimmed.contains(":") && !trimmed.contains(".") && !trimmed.contains(",")
+            // 先判定停用说明（支持单行、全大写、窄容器跨行折行、带框线前缀），避免全大写说明被未知组头规则误清
+            if let group, window != "每周", !prose.isEmpty, !trimmed.hasPrefix("["),
+               !prose.hasPrefix("refreshes in "), !prose.hasPrefix("models within this group"),
+               !prose.hasPrefix("within each group"), !prose.hasPrefix("quota ") {
+                let combined = disabledBuffer.isEmpty ? prose : (disabledBuffer + " " + prose)
+                if fiveHourDisabledMarkers.contains(where: { combined.contains($0) }) {
+                    if disabled.insert(group + " · 五小时").inserted { disabledGroups.append(group) }
+                    window = nil; afterDisabled = true; disabledBuffer = ""; continue
+                }
+                if !looksLikeUnknownGroupHeader {
+                    disabledBuffer = String(combined.prefix(500))
+                }
+            }
+            if looksLikeUnknownGroupHeader {
+                group = nil; window = nil; afterDisabled = false; disabledBuffer = ""; continue
+            }
             if text.hasPrefix("refreshes in "), !candidates.isEmpty, !afterDisabled {
-                let parts = text.replacingOccurrences(of: "refreshes in ", with: "").split(separator: " ")
+                disabledBuffer = ""
+                let parts = text.dropFirst("refreshes in ".count).split(separator: " ")
                 var seconds: Double = 0
                 var valid = !parts.isEmpty
                 for part in parts {
-                    guard let suffix = part.last, let number = Double(part.dropLast()), number >= 0 else { valid = false; break }
+                    guard let suffix = part.last, let number = Double(part.dropLast()), number.isFinite, number >= 0 else { valid = false; break }
                     switch suffix { case "d": seconds += number * 86400; case "h": seconds += number * 3600; case "m": seconds += number * 60; case "s": seconds += number; default: valid = false }
                 }
                 if valid { candidates[candidates.count - 1].3 = now.addingTimeInterval(seconds) }
-            }
-            if text == "weekly limit remaining" { window = "每周" }
-            else if text == "five hour limit remaining" { window = "五小时" }
-            let squeezed = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            if let group, window != "每周", fiveHourDisabledMarkers.contains(where: { squeezed.contains($0) }) {
-                if disabled.insert(group + " · 五小时").inserted { disabledGroups.append(group) }; window = nil; afterDisabled = true; continue
+                continue
             }
             guard trimmed.contains("%") else { continue }
+            disabledBuffer = ""
             // Only the bar line immediately following an explicit remaining label.
             guard let group, let label = window,
                   let range = trimmed.range(of: "[0-9]+(?:\\.[0-9]+)?%$", options: .regularExpression),

@@ -73,11 +73,43 @@ public enum AppUpdate {
         case available(UpdateOffer)
     }
 
-    /// 一次查询的结果：查到了、被 GitHub 限流（附可以再查的时间）、或别的失败（不提示，明天再查）
+    /// 一次查询的结果：查到了、被 GitHub 限流（附可以再查的时间）、本机无网络（不锁 24 小时）、或别的失败（不提示，明天再查）
     public enum Outcome: Equatable, Sendable {
         case checked(Result)
         case rateLimited(until: Date)
+        case offline
         case failed
+    }
+
+    /// 两段式检查的第一步：看 github.com/<repo>/releases/latest 的 302 跳转目标，不消耗 api.github.com 匿名额度
+    public enum RedirectProbe: Equatable, Sendable {
+        case upToDate
+        case newer(version: String, pageURL: URL)
+        /// 无法从跳转确定（非 3xx、非本仓库正式版 tag 等），回退走 API
+        case inconclusive
+    }
+
+    public static func classifyRedirect(status: Int, location: String?, current: String) -> RedirectProbe {
+        guard (300...399).contains(status),
+              let rawLocation = location?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLocation.isEmpty,
+              let running = AppVersion(current),
+              let url = URL(string: rawLocation, relativeTo: releasesPage)?.absoluteURL,
+              isReleasePage(url),
+              url.query == nil, url.fragment == nil else { return .inconclusive }
+        let prefix = "/\(repository)/releases/tag/"
+        let path = url.standardized.path
+        guard path.hasPrefix(prefix) else { return .inconclusive }
+        let tag = String(path.dropFirst(prefix.count))
+        guard !tag.isEmpty, !tag.contains("/"), let latest = AppVersion(tag) else { return .inconclusive }
+        guard latest > running else { return .upToDate }
+        return .newer(version: latest.description, pageURL: url)
+    }
+
+    /// 界面显示可重查时刻时向上取整到整分钟（避免 14:05:45 显示「14:05 后可重查」却在 14:05 按钮还不能点）
+    public static func displayClockDate(for until: Date) -> Date {
+        let seconds = until.timeIntervalSince1970
+        guard seconds.isFinite else { return until }
+        return Date(timeIntervalSince1970: ceil(seconds / 60) * 60)
     }
 
     /// 限流时最早多久后、最晚多久后允许手动重查：GitHub 匿名额度按小时恢复；
@@ -86,24 +118,63 @@ public enum AppUpdate {
     public static let rateLimitMinimum: TimeInterval = 60
     public static let rateLimitMaximum: TimeInterval = 2 * 3600
 
-    /// 按 HTTP 状态和回复头分类。只有 403 / 429 且回复头明确说额度用完（x-ratelimit-remaining 为 0）
-    /// 或要求稍后再试（retry-after）才算限流；其他失败照旧不提示。header 按小写名字查
+    /// 按 HTTP 状态和回复头分类。429、403 且回复头明确说额度用完（x-ratelimit-remaining 为 0）
+    /// 或要求稍后再试（retry-after），或 GitHub JSON 回复体写明 rate limit（次级限流）时算限流；
+    /// 其他失败照旧不提示。header 按小写名字查；带服务端 Date 头时用服务端时间差抵消本机时钟偏差
     public static func classify(status: Int, header: (String) -> String?, body: Data?, current: String, now: Date) -> Outcome {
         if status == 200, let body, body.count < 2_000_000, let result = parse(body, current: current) {
             return .checked(result)
         }
         guard status == 403 || status == 429 else { return .failed }
+        let referenceNow = header("date").flatMap(parseHTTPDate) ?? now
         let remaining = header("x-ratelimit-remaining")?.trimmingCharacters(in: .whitespaces)
-        let retryAfter = header("retry-after").flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
-        guard remaining == "0" || retryAfter != nil else { return .failed }
-        var wait = rateLimitFallback
-        if let retryAfter {
-            wait = retryAfter
-        } else if let reset = header("x-ratelimit-reset").flatMap({ TimeInterval($0.trimmingCharacters(in: .whitespaces)) }) {
-            wait = Date(timeIntervalSince1970: reset).timeIntervalSince(now)
+        let retryWait: TimeInterval? = header("retry-after").flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if let seconds = TimeInterval(trimmed) {
+                return (seconds.isFinite && seconds >= 0) ? seconds : nil
+            }
+            if let date = parseHTTPDate(trimmed) {
+                return date.timeIntervalSince(referenceNow)
+            }
+            return nil
         }
-        if !(wait >= 0 && wait <= rateLimitMaximum) { wait = rateLimitFallback }
+        let isRateLimited = (status == 429) || remaining == "0" || retryWait != nil || isRateLimitJSON(body)
+        guard isRateLimited else { return .failed }
+        var wait = rateLimitFallback
+        if let retryWait, retryWait >= 0, retryWait <= rateLimitMaximum {
+            wait = retryWait
+        } else if let resetRaw = header("x-ratelimit-reset")?.trimmingCharacters(in: .whitespaces),
+                  let reset = TimeInterval(resetRaw), reset.isFinite {
+            let candidate = Date(timeIntervalSince1970: reset).timeIntervalSince(referenceNow)
+            if candidate >= 0, candidate <= rateLimitMaximum { wait = candidate }
+        }
         return .rateLimited(until: now.addingTimeInterval(max(wait, rateLimitMinimum)))
+    }
+
+    /// 解析 HTTP 回复头里的日期（RFC 9110 / RFC 1123），用于 Date 与 HTTP-date 形式的 Retry-After
+    private static func parseHTTPDate(_ text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) { return date }
+        }
+        return nil
+    }
+
+    /// 只认 GitHub 风格的 JSON 错误体里明确写着 rate limit（如 secondary rate limit），避免把代理 HTML 403 页误判为限流
+    private static func isRateLimitJSON(_ body: Data?) -> Bool {
+        guard let body, body.count < 65_536,
+              let error = try? JSONDecoder().decode(ErrorBody.self, from: body),
+              let message = error.message?.lowercased() else { return false }
+        return message.contains("rate limit")
+    }
+
+    private struct ErrorBody: Decodable {
+        let message: String?
     }
 
     /// 重启后要不要接着显示上次的限流提示：只认最近一天内记下、且不远于最晚重查时间的
@@ -133,19 +204,26 @@ public enum AppUpdate {
 
     /// 发布页只能是这个仓库在 github.com 上的页面
     public static func isReleasePage(_ url: URL) -> Bool {
-        url.scheme == "https" && url.host == "github.com" && url.user == nil && url.port == nil
-            && url.path.hasPrefix("/\(repository)/releases/")
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.user == nil, url.port == nil,
+              !url.pathComponents.contains("..") else { return false }
+        return url.standardized.path.hasPrefix("/\(repository)/releases/")
     }
 
     /// 安装包只能是这个仓库这个版本的那个 zip
     public static func isReleaseAsset(_ url: URL, tag: String, name: String) -> Bool {
-        url.scheme == "https" && url.host == "github.com" && url.user == nil && url.port == nil && url.query == nil
-            && url.path == "/\(repository)/releases/download/\(tag)/\(name)"
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.user == nil, url.port == nil, url.query == nil,
+              !tag.contains("/"), !name.contains("/"),
+              !url.pathComponents.contains("..") else { return false }
+        return url.standardized.path == "/\(repository)/releases/download/\(tag)/\(name)"
     }
 
     /// 下载时 GitHub 会跳到它自己的文件服务器；只跟着跳到 GitHub 的主机
     public static func allowsRedirect(to url: URL) -> Bool {
-        guard url.scheme == "https", url.user == nil, url.port == nil, let host = url.host?.lowercased() else { return false }
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.port == nil, let host = url.host?.lowercased() else { return false }
         return host == "github.com" || host.hasSuffix(".githubusercontent.com")
     }
 
@@ -168,6 +246,8 @@ public enum AppUpdate {
 /// 面板和菜单里更新按钮的状态
 public enum UpdateStatus: Equatable, Sendable {
     case none
+    /// 用户手动点击「重新检查」进行中（后台自动检查不切到这里）
+    case checking
     case available(UpdateOffer)
     case downloading(UpdateOffer)
     case installing(UpdateOffer)
@@ -175,10 +255,12 @@ public enum UpdateStatus: Equatable, Sendable {
     case failed(UpdateOffer, String)
     /// GitHub 限制了同一网络的匿名查询，没查到有没有新版：说明原因、给发布页，到时间后可以手动重查
     case rateLimited(until: Date)
+    /// 用户手动重查时遇到非限流失败（断网、超时、服务异常）：如实说明原因、给发布页，冷却后可再试
+    case recheckFailed(until: Date)
 
     public var offer: UpdateOffer? {
         switch self {
-        case .none, .rateLimited: return nil
+        case .none, .checking, .rateLimited, .recheckFailed: return nil
         case .available(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _): return offer
         }
     }
@@ -189,10 +271,23 @@ public enum UpdateStatus: Equatable, Sendable {
         return true
     }
 
-    /// 限流到期了：可以手动重新检查
-    public func canRecheck(now: Date) -> Bool {
-        if case .rateLimited(let until) = self { return now >= until }
+    public var isChecking: Bool {
+        if case .checking = self { return true }
         return false
+    }
+
+    /// 限流或重查失败时下一次允许手动重查的时间
+    public var recheckAt: Date? {
+        switch self {
+        case .rateLimited(let until), .recheckFailed(let until): return until
+        default: return nil
+        }
+    }
+
+    /// 限流或重查失败冷却到期了（或运行中本机时钟被大幅回拨导致 until 远在未来）：可以手动重新检查
+    public func canRecheck(now: Date) -> Bool {
+        guard let until = recheckAt else { return false }
+        return now >= until || until.timeIntervalSince(now) > AppUpdate.rateLimitMaximum
     }
 
     public var busy: Bool {
@@ -200,5 +295,120 @@ public enum UpdateStatus: Equatable, Sendable {
         case .downloading, .installing: return true
         default: return false
         }
+    }
+}
+
+/// 检查更新的纯状态机：统一维护 UI 状态、在途请求代次与需要持久化的时间戳，保证内存与 UserDefaults 同源
+public struct AppUpdateMachine: Equatable, Sendable {
+    public private(set) var status: UpdateStatus = .none
+    public private(set) var lastAttempt: Date?
+    public private(set) var rateLimitedUntil: Date?
+    public private(set) var checking = false
+    public private(set) var generation = 0
+    private var manualInFlight = false
+
+    public init(lastAttempt: Date? = nil, rateLimitedUntil: Date? = nil) {
+        self.lastAttempt = lastAttempt
+        self.rateLimitedUntil = rateLimitedUntil
+    }
+
+    /// 启动或重新打开检查开关时：先清掉过期 / 异常的限流记录；已到自动检查周期就直接静默查询，
+    /// 否则在还没有其他状态时恢复限流提示（不盖掉已查到的新版本）
+    public mutating func start(enabled: Bool, now: Date) -> Int? {
+        let validLimit = AppUpdate.restoredRateLimit(rateLimitedUntil, now: now)
+        if validLimit == nil { rateLimitedUntil = nil }
+        guard enabled, !status.busy else { return nil }
+        if !checking, AppUpdate.shouldCheck(lastAttempt: lastAttempt, now: now) {
+            return beginFetch(manual: false)
+        }
+        if status == .none, let until = validLimit {
+            status = .rateLimited(until: until)
+        }
+        return nil
+    }
+
+    public mutating func settingChanged(enabled: Bool, now: Date) -> (fetch: Int?, cancel: Bool) {
+        if enabled {
+            return (start(enabled: true, now: now), false)
+        }
+        let hadCheck = checking
+        if checking {
+            checking = false
+            manualInFlight = false
+            generation += 1
+        }
+        if !status.busy { status = .none }
+        return (nil, hadCheck)
+    }
+
+    public mutating func timerTick(enabled: Bool, now: Date) -> Int? {
+        let validLimit = AppUpdate.restoredRateLimit(rateLimitedUntil, now: now)
+        if validLimit == nil { rateLimitedUntil = nil }
+        guard enabled, !checking, !status.busy,
+              AppUpdate.shouldCheck(lastAttempt: lastAttempt, now: now) else { return nil }
+        return beginFetch(manual: false)
+    }
+
+    public mutating func recheck(enabled: Bool, now: Date) -> Int? {
+        guard enabled, !checking, !status.busy, status.canRecheck(now: now) else { return nil }
+        status = .checking
+        return beginFetch(manual: true)
+    }
+
+    public mutating func finishFetch(generation: Int, outcome: AppUpdate.Outcome, enabled: Bool, now: Date) {
+        guard generation == self.generation, checking else { return }
+        let wasManual = manualInFlight
+        checking = false
+        manualInFlight = false
+        guard enabled, !status.busy else { return }
+        switch outcome {
+        case .checked(let result):
+            lastAttempt = now
+            rateLimitedUntil = nil
+            if case .available(let offer) = result { status = .available(offer) } else { status = .none }
+        case .rateLimited(let until):
+            lastAttempt = now
+            if status.offer == nil {
+                rateLimitedUntil = until
+                status = .rateLimited(until: until)
+            }
+        case .failed:
+            lastAttempt = now
+            if wasManual {
+                status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
+            }
+        case .offline:
+            // 本机无网（如登录自启时 Wi-Fi 尚未就绪）：不消耗 24 小时自动检查窗口
+            if wasManual {
+                status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
+            }
+        }
+    }
+
+    @discardableResult
+    public mutating func beginDownload(_ offer: UpdateOffer) -> Bool {
+        guard !status.busy else { return false }
+        if checking {
+            checking = false
+            manualInFlight = false
+            generation += 1
+        }
+        status = .downloading(offer)
+        return true
+    }
+
+    public mutating func beginInstalling(_ offer: UpdateOffer) {
+        status = .installing(offer)
+    }
+
+    public mutating func failInstall(_ offer: UpdateOffer, reason: String) {
+        status = .failed(offer, reason)
+    }
+
+    private mutating func beginFetch(manual: Bool) -> Int {
+        checking = true
+        manualInFlight = manual
+        generation += 1
+        return generation
     }
 }

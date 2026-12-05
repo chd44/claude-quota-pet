@@ -1,0 +1,306 @@
+import XCTest
+@testable import QuotaPet
+import QuotaPetCore
+
+private actor PendingUpdateFetch {
+    private var waiters: [CheckedContinuation<AppUpdate.Outcome, Never>] = []
+    private(set) var calls = 0
+    private(set) var cancelledCalls = 0
+
+    func fetch(_ current: String, _ now: Date) async -> AppUpdate.Outcome {
+        calls += 1
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { waiters.append($0) }
+        } onCancel: {
+            Task { await self.markCancelled() }
+        }
+    }
+
+    private func markCancelled() {
+        cancelledCalls += 1
+        if !waiters.isEmpty { waiters.removeFirst().resume(returning: .failed) }
+    }
+
+    func finish(_ outcome: AppUpdate.Outcome) {
+        if !waiters.isEmpty { waiters.removeFirst().resume(returning: outcome) }
+    }
+
+    func finishAll() {
+        let pending = waiters; waiters = []
+        for waiter in pending { waiter.resume(returning: .failed) }
+    }
+}
+
+private actor CallCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
+}
+
+@MainActor
+final class AppUpdaterTests: XCTestCase {
+    private func waitFor(_ predicate: @escaping () async -> Bool, seconds: Double = 2) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if await predicate() { return true }
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+        return await predicate()
+    }
+
+    func testTwoStageFetchSkipsAPIWhenRedirectShowsUpToDate() async {
+        let apiCalls = CallCounter()
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in (302, "https://github.com/\(AppUpdate.repository)/releases/tag/v0.4.12") },
+            fetchAPI: { _, _ in
+                await apiCalls.increment()
+                return (200, [:], Data())
+            }
+        )
+        XCTAssertEqual(outcome, .checked(.upToDate))
+        let count = await apiCalls.count
+        XCTAssertEqual(count, 0, "最新版本未变时不应消耗 api.github.com 匿名额度")
+    }
+
+    func testTwoStageFetchReturnsAutoDownloadOfferWhenRedirectAndAPIBothSucceed() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let repo = AppUpdate.repository
+        let digest = String(repeating: "cd", count: 32)
+        let json: [String: Any] = [
+            "tag_name": "v0.4.13",
+            "html_url": "https://github.com/\(repo)/releases/tag/v0.4.13",
+            "draft": false,
+            "prerelease": false,
+            "assets": [[
+                "name": "QuotaPet-0.4.13.zip",
+                "size": 2048,
+                "digest": "sha256:" + digest,
+                "browser_download_url": "https://github.com/\(repo)/releases/download/v0.4.13/QuotaPet-0.4.13.zip",
+            ]],
+        ]
+        let body = try! JSONSerialization.data(withJSONObject: json)
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: now,
+            probeRedirect: { _, _ in (302, "https://github.com/\(repo)/releases/tag/v0.4.13") },
+            fetchAPI: { _, _ in (200, [:], body) }
+        )
+        let expected = UpdateOffer(
+            version: "0.4.13",
+            pageURL: URL(string: "https://github.com/\(repo)/releases/tag/v0.4.13")!,
+            download: .init(url: URL(string: "https://github.com/\(repo)/releases/download/v0.4.13/QuotaPet-0.4.13.zip")!,
+                            sha256: digest, size: 2048)
+        )
+        XCTAssertEqual(outcome, .checked(.available(expected)))
+    }
+
+    func testTwoStageFetchTrustsAPIUpToDateOverRedirectWhenPrerelease() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let repo = AppUpdate.repository
+        let json: [String: Any] = [
+            "tag_name": "v0.4.13",
+            "html_url": "https://github.com/\(repo)/releases/tag/v0.4.13",
+            "draft": false,
+            "prerelease": true,
+            "assets": [],
+        ]
+        let body = try! JSONSerialization.data(withJSONObject: json)
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: now,
+            probeRedirect: { _, _ in (302, "https://github.com/\(repo)/releases/tag/v0.4.13") },
+            fetchAPI: { _, _ in (200, [:], body) }
+        )
+        XCTAssertEqual(outcome, .checked(.upToDate))
+    }
+
+    func testTwoStageFetchDegradesToManualDownloadWhenAPIRateLimited() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: now,
+            probeRedirect: { _, _ in (302, "https://github.com/\(AppUpdate.repository)/releases/tag/v0.4.13") },
+            fetchAPI: { _, _ in
+                (403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Int(now.timeIntervalSince1970) + 1800)], Data())
+            }
+        )
+        let expectedURL = URL(string: "https://github.com/\(AppUpdate.repository)/releases/tag/v0.4.13")!
+        XCTAssertEqual(outcome, .checked(.available(UpdateOffer(version: "0.4.13", pageURL: expectedURL, download: nil))),
+                       "跳转已确认有新版时，即使 API 被限流也应直接提示新版去发布页下载")
+    }
+
+    func testTwoStageFetchReturnsOfflineWithoutHittingAPIWhenNotConnected() async {
+        let apiCalls = CallCounter()
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in throw URLError(.notConnectedToInternet) },
+            fetchAPI: { _, _ in
+                await apiCalls.increment()
+                return (200, [:], Data())
+            }
+        )
+        XCTAssertEqual(outcome, .offline)
+        let count = await apiCalls.count
+        XCTAssertEqual(count, 0)
+    }
+
+    func testTwoStageFetchFallsBackToAPIWhenRedirectInconclusive() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset = String(Int(now.timeIntervalSince1970) + 1800)
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: now,
+            probeRedirect: { _, _ in (200, nil) },
+            fetchAPI: { _, _ in (403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": reset], Data()) }
+        )
+        XCTAssertEqual(outcome, .rateLimited(until: now.addingTimeInterval(1800)))
+    }
+
+    func testRateLimitPersistsRecheckShowsCheckingAndHandlesOfflineHonestly() async {
+        let defaults = TransientDefaults()
+        let startTime = Date(timeIntervalSince1970: 1_800_000_000)
+        var currentNow = startTime
+        let pending = PendingUpdateFetch()
+
+        let settings1 = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state1 = OfficialPanelState()
+        let updater1 = AppUpdater(settings: settings1, state: state1, currentVersion: { "0.4.12" },
+                                  now: { currentNow }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in })
+        updater1.start()
+        let began = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(began)
+        let limitUntil = startTime.addingTimeInterval(40 * 60)
+        await pending.finish(.rateLimited(until: limitUntil))
+        let settled = await waitFor { state1.update == .rateLimited(until: limitUntil) }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(settings1.updateRateLimitedUntil, limitUntil)
+        updater1.stop()
+
+        // 重启后恢复限流条且不自动发网络请求
+        currentNow = startTime.addingTimeInterval(10 * 60)
+        let settings2 = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state2 = OfficialPanelState()
+        let updater2 = AppUpdater(settings: settings2, state: state2, currentVersion: { "0.4.12" },
+                                  now: { currentNow }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in })
+        updater2.start()
+        XCTAssertEqual(state2.update, .rateLimited(until: limitUntil))
+        let callsAfterRestart = await pending.calls
+        XCTAssertEqual(callsAfterRestart, 1)
+
+        // 到期后点重新检查：立刻切 checking，连点不重复发请求，断网后切 recheckFailed 而不是假限流
+        currentNow = limitUntil.addingTimeInterval(5)
+        updater2.recheck()
+        XCTAssertEqual(state2.update, .checking, "点击重新检查后应立刻显示检查中")
+        XCTAssertEqual(settings2.updateRateLimitedUntil, limitUntil, "请求未完成前不应脏写持久化限流时间")
+        updater2.recheck()
+        let startedRecheck = await waitFor { await pending.calls == 2 }
+        XCTAssertTrue(startedRecheck)
+        let callsAfterDoubleClick = await pending.calls
+        XCTAssertEqual(callsAfterDoubleClick, 2)
+
+        currentNow = limitUntil.addingTimeInterval(7)
+        await pending.finish(.offline)
+        let expectedRetry = currentNow.addingTimeInterval(AppUpdate.rateLimitMinimum)
+        let failedShown = await waitFor { state2.update == .recheckFailed(until: expectedRetry) }
+        XCTAssertTrue(failedShown, "重查断网应切到 recheckFailed，而不是误报 GitHub 限流")
+        XCTAssertEqual(settings2.updateRateLimitedUntil, limitUntil)
+
+        // 冷却后再次重查成功：切到 available 并清掉持久化限流记录
+        currentNow = expectedRetry.addingTimeInterval(1)
+        let offer = UpdateOffer(version: "0.4.13", pageURL: AppUpdate.releasesPage, download: nil)
+        updater2.recheck()
+        let startedThird = await waitFor { await pending.calls == 3 }
+        XCTAssertTrue(startedThird)
+        await pending.finish(.checked(.available(offer)))
+        let gotOffer = await waitFor { state2.update == .available(offer) }
+        XCTAssertTrue(gotOffer)
+        XCTAssertNil(settings2.updateRateLimitedUntil)
+        updater2.stop()
+        await pending.finishAll()
+    }
+
+    func testDisablingUpdatesCancelsInFlightFetchAndDropsLateResult() async {
+        let defaults = TransientDefaults()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let pending = PendingUpdateFetch()
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state = OfficialPanelState()
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { "0.4.12" },
+                                 now: { now }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in })
+        updater.start()
+        let began = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(began)
+
+        settings.checkForUpdates = false
+        updater.settingChanged()
+        XCTAssertEqual(state.update, .none)
+        let cancelled = await waitFor { await pending.cancelledCalls == 1 }
+        XCTAssertTrue(cancelled, "关闭检查更新开关应取消正在进行的网络请求")
+
+        // 重新打开开关，旧回调不得覆盖当前状态
+        settings.checkForUpdates = true
+        updater.settingChanged()
+        XCTAssertEqual(state.update, .none)
+        XCTAssertNil(settings.updateRateLimitedUntil)
+        updater.stop()
+        await pending.finishAll()
+    }
+
+    func testOfflineBootDoesNotConsumeDailyWindow() async {
+        let defaults = TransientDefaults()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let pending = PendingUpdateFetch()
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state = OfficialPanelState()
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { "0.4.12" },
+                                 now: { now }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in })
+        updater.start()
+        let began = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(began)
+        await pending.finish(.offline)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(settings.updateLastAttempt, "开机无网不应写死 24 小时冷却")
+        updater.check()
+        let retried = await waitFor { await pending.calls == 2 }
+        XCTAssertTrue(retried, "恢复联网后应允许再次检查")
+        await pending.finish(.checked(.upToDate))
+        let recorded = await waitFor { settings.updateLastAttempt != nil }
+        XCTAssertTrue(recorded)
+        updater.stop()
+        await pending.finishAll()
+    }
+
+    func testRecheckWithoutCurrentVersionDoesNotDirtyState() {
+        let defaults = TransientDefaults()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state = OfficialPanelState()
+        let expired = now.addingTimeInterval(-60)
+        state.update = .rateLimited(until: expired)
+        settings.updateRateLimitedUntil = expired
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { nil },
+                                 now: { now }, fetchLatest: { _, _ in .failed }, openURL: { _ in })
+        updater.recheck()
+        XCTAssertEqual(state.update, .rateLimited(until: expired))
+        XCTAssertEqual(settings.updateRateLimitedUntil, expired)
+        updater.stop()
+    }
+
+    func testPrimaryActionOpensReleasePageForRateLimitedAndRecheckFailed() {
+        let defaults = TransientDefaults()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state = OfficialPanelState()
+        var opened: [URL] = []
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { "0.4.12" },
+                                 now: { now }, fetchLatest: { _, _ in .failed }, openURL: { opened.append($0) })
+        state.update = .rateLimited(until: now.addingTimeInterval(600))
+        updater.performPrimaryAction()
+        state.update = .recheckFailed(until: now.addingTimeInterval(60))
+        updater.performPrimaryAction()
+        XCTAssertEqual(opened, [AppUpdate.releasesPage, AppUpdate.releasesPage])
+        updater.stop()
+    }
+}

@@ -162,6 +162,51 @@ func checkAgyQuotaParser() {
     check(AgyQuotaParser.parse(boxed, now: now).windows.count == 3, "agy 停用说明带框线或多余空格也认得出")
     check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: "Disabled: You have", with: "DISABLED: YOU HAVE"), now: now).windows.count == 3,
           "agy 停用说明大小写不同也认得出")
+    check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: disabledLine, with: disabledLine.uppercased()), now: now).windows.count == 3,
+          "agy 整行大写的停用说明不误清模型组")
+    let wrappedDisabled = realDisabledPanel.replacingOccurrences(
+        of: "Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 3 days, 13 hours.",
+        with: "Disabled: You have hit your weekly limit, the 5-hour limit does\n        not currently apply. Your weekly limit will fully refresh in 3 days, 13 hours.")
+    let wrappedResult = AgyQuotaParser.parse(terminal: probeTerminal(wrappedDisabled), now: now)
+    check(wrappedResult.status == .available && wrappedResult.windows.count == 3 && wrappedResult.fiveHourDisabledGroups == ["Claude / GPT"],
+          "agy 停用长句在窄容器里折成两行时仍能识别")
+    let wrappedBoxed = realDisabledPanel.replacingOccurrences(
+        of: "Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 3 days, 13 hours.",
+        with: "│ Disabled: You have hit your weekly limit, the 5-hour limit\n        │ does not currently apply.")
+    check(AgyQuotaParser.parse(terminal: probeTerminal(wrappedBoxed), now: now).fiveHourDisabledGroups == ["Claude / GPT"],
+          "agy 带框线的折行停用说明也能识别")
+    let bothDisabledPanel = realDisabledPanel.replacingOccurrences(
+        of: """
+          Weekly Limit Remaining
+            [██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 11.92%
+            Refreshes in 3d 5h 16m
+
+          Five Hour Limit Remaining
+            [██████████████████████████████████████████████████] 100.00%
+            Quota available
+        """,
+        with: """
+          Weekly Limit Remaining
+            [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0.00%
+            Refreshes in 3d 5h 16m
+
+          Five Hour Limit Remaining
+            Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 3 days, 5 hours.
+        """)
+    check(bothDisabledPanel != realDisabledPanel, "agy 双组停用用例确实替换了 Gemini 组")
+    let bothDisabled = AgyQuotaParser.parse(terminal: probeTerminal(bothDisabledPanel), now: now)
+    check(bothDisabled.status == .available
+          && bothDisabled.windows.map { "\($0.group)|\($0.window)|\($0.remainingPercent)" } == ["Gemini|每周|0.0", "Claude / GPT|每周|0.0"]
+          && bothDisabled.fiveHourDisabledGroups == ["Gemini", "Claude / GPT"],
+          "agy 两组每周额度同时用完、五小时同时停用时保留两个每周窗口")
+    let bannerAndReal = "Welcome to the Antigravity CLI. You are currently not signed in.\n> /usage\n" + realDisabledPanel
+    let bannerTerm = probeTerminal(bannerAndReal)
+    let bannerReading = AgyQuotaParser.parse(terminal: bannerTerm, now: now)
+    check(bannerReading.status == .available && AgyQuotaParser.settles(bannerReading, notices: AgyQuotaParser.noticeSet(bannerTerm), baseline: ["welcome to the antigravity cli. you are currently not signed in."]),
+          "agy 真实停用版式上方残留未登录横幅时仍判为可用并立即结束等待")
+    let realPresentation = AgyQuotaPresentation(reading: realDisabled, now: now.addingTimeInterval(60))
+    check(realPresentation.fiveHourDisabledGroups == ["Claude / GPT"] && realPresentation.primaryWindow?.id == "Gemini · 每周",
+          "agy 真实停用读数喂给展示层时，Gemini 组仍为主窗口且 Claude / GPT 标出五小时停用")
     let geminiDisabled = panel.replacingOccurrences(of: "[████░] 62.50%\nQuota available\n  Five Hour Limit Remaining\n[████] 81.00%",
                                                     with: "[░░░░] 0%\nQuota exhausted\n  Five Hour Limit Remaining\n" + disabledLine)
     check(geminiDisabled != panel && AgyQuotaParser.parse(geminiDisabled, now: now).windows.map { $0.group + "|" + $0.window }

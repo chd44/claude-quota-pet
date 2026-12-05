@@ -90,7 +90,9 @@ struct OfficialOverviewView: View {
             .padding([.horizontal, .top], 14)
             .padding(.bottom, 14)
         let bottom = VStack(spacing: 12) {
-            if update.isVisible { UpdateBar(status: update, now: now, action: onUpdate, recheck: onUpdateRecheck) }
+            if update.isVisible {
+                UpdateBar(status: update, now: now, isFixedNow: fixedNow != nil, action: onUpdate, recheck: onUpdateRecheck)
+            }
             Divider()
             footer(now: now)
         }
@@ -1154,15 +1156,26 @@ struct OfficialEntryCard: View {
 }
 
 /// 胶囊按钮（和接力卡片的「查看」按钮同一种画法：ImageRenderer 画不出系统样式的按钮）
-/// 有新版本时页脚上方的一条：说是哪个版本，点了自动下载安装；正在下载 / 安装时转圈；没成功时说原因、改为打开发布页。
-/// 检查更新被 GitHub 限流时也出现：说明原因和什么时候能重查，到时间前给发布页，到时间后给「重新检查」
+/// 有新版本时页脚上方的一条：说是哪个版本，点了自动下载安装；正在下载 / 安装 / 检查时转圈；没成功时说原因、改为打开发布页。
+/// 检查更新被 GitHub 限流或重查失败时也出现：说明原因和什么时候能重查，到时间前给发布页，到时间后立刻切为「重新检查」
 struct UpdateBar: View {
     var status: UpdateStatus
     var now = Date()
+    /// 预览图渲染时固定「现在」，不挂精确到期唤醒任务
+    var isFixedNow = false
     var action: () -> Void
     var recheck: () -> Void = {}
+    @State private var recheckTick = 0
+
+    private var effectiveNow: Date {
+        if isFixedNow { return now }
+        _ = now
+        _ = recheckTick
+        return Date()
+    }
 
     var body: some View {
+        let current = effectiveNow
         if status.isVisible {
             HStack(alignment: .center, spacing: 8) {
                 Image(systemName: icon)
@@ -1172,7 +1185,7 @@ struct UpdateBar: View {
                     Text(title)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
-                    if let detail {
+                    if let detail = detail(now: current) {
                         Text(detail)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
@@ -1180,67 +1193,95 @@ struct UpdateBar: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if status.busy {
-                    ProgressView().controlSize(.small)
-                } else if case .rateLimited = status {
-                    if status.canRecheck(now: now) {
-                        CapsuleButton(title: tr("重新检查", "Check again"), systemImage: "arrow.triangle.2.circlepath", action: recheck)
-                    } else {
-                        CapsuleButton(title: tr("发布页", "Releases"), systemImage: "arrow.up.forward.square", prominent: false, action: action)
-                    }
-                } else if status.offer?.download == nil, case .available = status {
-                    CapsuleButton(title: tr("去下载", "Download"), systemImage: "arrow.up.forward.square", action: action)
-                } else if case .failed = status {
-                    CapsuleButton(title: tr("打开发布页", "Release page"), systemImage: "arrow.up.forward.square", prominent: false, action: action)
-                } else {
-                    CapsuleButton(title: tr("更新", "Update"), systemImage: "arrow.down.circle", action: action)
-                }
+                trailing(now: current)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.1)))
             .accessibilityElement(children: .combine)
+            .task(id: status) {
+                guard !isFixedNow, let until = status.recheckAt else { return }
+                let wait = until.timeIntervalSinceNow
+                guard wait > 0, wait <= AppUpdate.rateLimitMaximum else { return }
+                try? await Task.sleep(nanoseconds: UInt64((wait + 0.05) * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                recheckTick += 1
+            }
+        }
+    }
+
+    @ViewBuilder private func trailing(now: Date) -> some View {
+        switch status {
+        case .none:
+            EmptyView()
+        case .checking, .downloading, .installing:
+            ProgressView().controlSize(.small)
+        case .rateLimited, .recheckFailed:
+            if status.canRecheck(now: now) {
+                CapsuleButton(title: tr("重新检查", "Check again"), systemImage: "arrow.triangle.2.circlepath", action: recheck)
+            } else {
+                CapsuleButton(title: tr("发布页", "Releases"), systemImage: "arrow.up.forward.square", prominent: false, action: action)
+            }
+        case .available(let offer) where offer.download == nil:
+            CapsuleButton(title: tr("去下载", "Download"), systemImage: "arrow.up.forward.square", action: action)
+        case .available:
+            CapsuleButton(title: tr("更新", "Update"), systemImage: "arrow.down.circle", action: action)
+        case .failed:
+            CapsuleButton(title: tr("打开发布页", "Release page"), systemImage: "arrow.up.forward.square", prominent: false, action: action)
         }
     }
 
     private var icon: String {
         switch status {
-        case .failed: return "exclamationmark.circle.fill"
+        case .failed, .recheckFailed: return "exclamationmark.circle.fill"
         case .rateLimited: return "clock.badge.exclamationmark.fill"
-        default: return "arrow.down.circle.fill"
+        case .checking: return "arrow.triangle.2.circlepath"
+        case .none, .available, .downloading, .installing: return "arrow.down.circle.fill"
         }
     }
 
     private var tint: Color {
         switch status {
-        case .failed, .rateLimited: return Color(nsColor: .systemOrange)
-        default: return .accentColor
+        case .failed, .rateLimited, .recheckFailed: return Color(nsColor: .systemOrange)
+        case .none, .checking, .available, .downloading, .installing: return .accentColor
         }
     }
 
     private var title: String {
         let version = status.offer?.version ?? ""
         switch status {
+        case .none: return ""
+        case .checking: return tr("正在检查有没有新版本…", "Checking for updates…")
         case .downloading: return tr("正在下载 \(version)…", "Downloading \(version)…")
         case .installing: return tr("正在安装，马上重新打开…", "Installing, reopening shortly…")
         case .failed: return tr("没能自动更新到 \(version)", "Couldn't update to \(version) automatically")
         case .rateLimited: return tr("暂时没查到有没有新版本", "Update check paused")
-        default: return tr("有新版本 \(version)", "Version \(version) is available")
+        case .recheckFailed: return tr("暂时没查到有没有新版本", "Update check failed")
+        case .available: return tr("有新版本 \(version)", "Version \(version) is available")
         }
     }
 
-    private var detail: String? {
+    private func detail(now: Date) -> String? {
         switch status {
+        case .none, .checking, .downloading, .installing:
+            return nil
         case .rateLimited where status.canRecheck(now: now):
             return tr("GitHub 限制了同一网络的匿名查询，现在可以重新检查", "GitHub limited anonymous requests from this network; you can check again now")
         case .rateLimited(let until):
-            return tr("GitHub 限制了同一网络的匿名查询，\(Fmt.clock(until, now: now)) 后可重新检查；也可以先去发布页看看",
-                      "GitHub limited anonymous requests from this network. Check again after \(Fmt.clock(until, now: now)), or see the release page")
+            let clock = Fmt.clock(AppUpdate.displayClockDate(for: until), now: now)
+            return tr("GitHub 限制了同一网络的匿名查询，\(clock) 后可重新检查；也可以先去发布页看看",
+                      "GitHub limited anonymous requests from this network. Check again after \(clock), or see the release page")
+        case .recheckFailed where status.canRecheck(now: now):
+            return tr("刚才查询没有成功，现在可以重新检查；也可以先去发布页看看",
+                      "The last check didn't succeed; you can check again now, or see the release page")
+        case .recheckFailed(let until):
+            let clock = Fmt.clock(AppUpdate.displayClockDate(for: until), now: now)
+            return tr("刚才查询没有成功，\(clock) 后可重新检查；也可以先去发布页看看",
+                      "The last check didn't succeed. Check again after \(clock), or see the release page")
         case .failed(_, let reason): return tr("\(reason)。可以去发布页手动下载。", "\(reason). You can download it from the release page.")
         case .available(let offer) where offer.download == nil:
             return tr("这一版要去发布页手动下载", "This version needs a manual download from the release page")
         case .available: return tr("点「更新」自动下载，校验后替换并重新打开", "Click Update to download, verify, replace and reopen")
-        default: return nil
         }
     }
 }

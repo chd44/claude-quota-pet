@@ -4,34 +4,77 @@ import Foundation
 import QuotaPetCore
 
 /// 检查和安装新版本。
-/// - 每天最多向 GitHub 查一次最新正式版（AppUpdate.latestReleaseURL），只发一个 GET，不带本机信息、不存 cookie
-/// - 用户点了更新才下载；下载完核对大小和 GitHub 给的 SHA-256，解开后再核对 App 标识、版本号和签名
+/// - 两段式检查（每天最多一次）：先对 github.com/<repo>/releases/latest 发不跟随跳转的 HEAD 探测最新版本号（不耗 api.github.com 匿名额度）；
+///   只有发现更新版本（或跳转未决）时才请求 api.github.com 取 SHA-256 与大小；跳转已确认新版但 API 被限流时直接降级为发布页手动下载
+/// - 不带本机信息、不存 cookie；用户点了更新才下载；下载完核对大小和 GitHub 给的 SHA-256，解开后再核对 App 标识、版本号和签名
 /// - 任何一步不对就不替换，改为打开发布页；替换由一个小脚本在本程序退出后完成，失败就还原旧版
 @MainActor
 final class AppUpdater {
     private let settings: AppSettings
     private let state: OfficialPanelState
+    private let currentVersionProvider: () -> String?
+    private let clock: () -> Date
+    private let fetcher: @Sendable (String, Date) async -> AppUpdate.Outcome
+    private let openURL: (URL) -> Void
+    private var machine: AppUpdateMachine
     private var timer: Timer?
-    private var checking = false
+    private var fetchTask: Task<Void, Never>?
     /// 状态变了（出现 / 消失更新按钮）：外面重建菜单
     var onChange: () -> Void = {}
     /// 为了更新而退出前：停掉正在跑的官方 CLI 查询（不走「退出」那条路，那条会暂停桌面自动带起）
     var prepareExit: () -> Void = {}
 
-    init(settings: AppSettings, state: OfficialPanelState) {
+    init(settings: AppSettings,
+         state: OfficialPanelState,
+         currentVersion: @escaping () -> String? = { AppUpdater.currentVersion },
+         now: @escaping () -> Date = Date.init,
+         fetchLatest: @escaping @Sendable (String, Date) async -> AppUpdate.Outcome = { current, now in
+             await AppUpdater.fetchLatest(current: current, now: now)
+         },
+         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
         self.settings = settings
         self.state = state
+        self.currentVersionProvider = currentVersion
+        self.clock = now
+        self.fetcher = fetchLatest
+        self.openURL = openURL
+        self.machine = AppUpdateMachine(lastAttempt: settings.updateLastAttempt,
+                                        rateLimitedUntil: settings.updateRateLimitedUntil)
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        fetchTask?.cancel()
+        fetchTask = nil
+    }
+
+    /// 面板/菜单里的主动作：有新版时自动安装（无安装包或上次安装失败则打开发布页）；限流或重查失败时打开发布页
+    func performPrimaryAction() {
+        switch state.update {
+        case .none, .checking, .downloading, .installing:
+            return
+        case .rateLimited, .recheckFailed:
+            openReleasePage()
+        case .failed(let offer, _):
+            openURL(offer.pageURL)
+        case .available:
+            install()
+        }
     }
 
     /// 正在运行的版本号；直接 swift run（没有 Info.plist）时没有，就不检查
-    static var currentVersion: String? {
+    nonisolated static var currentVersion: String? {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
     func start() {
-        restoreRateLimit()
-        check()
+        guard currentVersionProvider() != nil else { return }
+        let gen = machine.start(enabled: settings.checkForUpdates, now: clock())
+        syncFromMachine()
+        if let gen { launchFetch(generation: gen) }
         // 每小时看一眼到没到一天；自动请求一天最多一次（限流到期后的重查只由用户点击触发）
+        timer?.invalidate()
         let timer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.check() }
         }
@@ -41,69 +84,143 @@ final class AppUpdater {
 
     func settingChanged() {
         if settings.checkForUpdates {
-            restoreRateLimit()
-            check()
-        } else if !state.update.busy {
-            set(.none)
+            guard currentVersionProvider() != nil else { return }
+            let transition = machine.settingChanged(enabled: true, now: clock())
+            syncFromMachine()
+            if let gen = transition.fetch { launchFetch(generation: gen) }
+        } else {
+            let transition = machine.settingChanged(enabled: false, now: clock())
+            if transition.cancel {
+                fetchTask?.cancel()
+                fetchTask = nil
+            }
+            syncFromMachine()
         }
-    }
-
-    /// 重启、重新打开检查更新后：上次被限流的提示接着显示，到期后能手动重查（不盖掉已经查到的新版本）
-    private func restoreRateLimit() {
-        guard settings.checkForUpdates, state.update == .none,
-              let until = AppUpdate.restoredRateLimit(settings.updateRateLimitedUntil, now: Date()) else { return }
-        set(.rateLimited(until: until))
     }
 
     func check() {
-        guard settings.checkForUpdates, AppUpdate.shouldCheck(lastAttempt: settings.updateLastAttempt, now: Date()) else { return }
-        fetch()
+        guard currentVersionProvider() != nil else { return }
+        let gen = machine.timerTick(enabled: settings.checkForUpdates, now: clock())
+        syncFromMachine()
+        if let gen { launchFetch(generation: gen) }
     }
 
-    /// 限流到期后用户点了「重新检查」：只在点击时查这一次
+    /// 限流或失败冷却到期后用户点了「重新检查」：只在点击时查这一次
     func recheck() {
-        guard settings.checkForUpdates, !checking, state.update.canRecheck(now: Date()) else { return }
-        // 先把按钮收回去：查询期间不能连点，查询没结果（断网等）时也至少隔一分钟才能再点
-        let retry = Date().addingTimeInterval(AppUpdate.rateLimitMinimum)
-        settings.updateRateLimitedUntil = retry
-        set(.rateLimited(until: retry))
-        fetch()
+        guard currentVersionProvider() != nil else { return }
+        let gen = machine.recheck(enabled: settings.checkForUpdates, now: clock())
+        syncFromMachine()
+        if let gen { launchFetch(generation: gen) }
     }
 
     func openReleasePage() {
-        NSWorkspace.shared.open(state.update.offer?.pageURL ?? AppUpdate.releasesPage)
+        openURL(state.update.offer?.pageURL ?? AppUpdate.releasesPage)
     }
 
-    private func fetch() {
-        guard !checking, !state.update.busy, let current = Self.currentVersion else { return }
-        settings.updateLastAttempt = Date()
-        checking = true
-        Task {
-            let outcome = await Self.fetchLatest(current: current)
-            checking = false
-            guard settings.checkForUpdates, !state.update.busy else { return }
-            switch outcome {
-            case .checked(let result):
-                settings.updateRateLimitedUntil = nil
-                if case .available(let offer) = result { set(.available(offer)) } else { set(.none) }
-            case .rateLimited(let until):
-                settings.updateRateLimitedUntil = until
-                if state.update.offer == nil { set(.rateLimited(until: until)) }
-            case .failed: break  // 别的失败：保留上次的结果，明天再查
-            }
+    private func launchFetch(generation: Int) {
+        guard let current = currentVersionProvider() else { return }
+        fetchTask?.cancel()
+        let fetcher = self.fetcher
+        let startedAt = clock()
+        fetchTask = Task { [weak self] in
+            let outcome = await fetcher(current, startedAt)
+            guard !Task.isCancelled, let self else { return }
+            self.fetchTask = nil
+            self.machine.finishFetch(generation: generation, outcome: outcome,
+                                     enabled: self.settings.checkForUpdates, now: self.clock())
+            self.syncFromMachine()
         }
     }
 
-    nonisolated static func fetchLatest(current: String) async -> AppUpdate.Outcome {
-        var request = URLRequest(url: AppUpdate.latestReleaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    private func syncFromMachine() {
+        if settings.updateLastAttempt != machine.lastAttempt {
+            settings.updateLastAttempt = machine.lastAttempt
+        }
+        if settings.updateRateLimitedUntil != machine.rateLimitedUntil {
+            settings.updateRateLimitedUntil = machine.rateLimitedUntil
+        }
+        set(machine.status)
+    }
+
+    nonisolated static func fetchLatest(
+        current: String,
+        now: Date = Date(),
+        probeRedirect: @Sendable (URL, String) async throws -> (status: Int, location: String?) = { try await AppUpdater.requestRedirect(url: $0, current: $1) },
+        fetchAPI: @Sendable (URL, String) async throws -> (status: Int, headers: [String: String], body: Data) = { try await AppUpdater.requestLatestAPI(url: $0, current: $1) }
+    ) async -> AppUpdate.Outcome {
+        var redirectOffer: (version: String, pageURL: URL)?
+        do {
+            let probe = try await probeRedirect(AppUpdate.releasesPage, current)
+            switch AppUpdate.classifyRedirect(status: probe.status, location: probe.location, current: current) {
+            case .upToDate:
+                return .checked(.upToDate)
+            case .newer(let version, let pageURL):
+                redirectOffer = (version, pageURL)
+            case .inconclusive:
+                break
+            }
+        } catch {
+            if isOfflineError(error) { return .offline }
+            // 跳转探测非断网失败时，回退到官方 API
+        }
+
+        do {
+            let response = try await fetchAPI(AppUpdate.latestReleaseURL, current)
+            let outcome = AppUpdate.classify(status: response.status, header: { response.headers[$0] },
+                                             body: response.body, current: current, now: now)
+            if let fallback = redirectOffer {
+                switch outcome {
+                case .checked: return outcome
+                case .rateLimited, .failed, .offline:
+                    // 跳转已确认存在新版本：API 被限流或失败时直接降级为发布页手动下载，不再卡在限流条
+                    return .checked(.available(UpdateOffer(version: fallback.version, pageURL: fallback.pageURL, download: nil)))
+                }
+            }
+            return outcome
+        } catch {
+            if let fallback = redirectOffer {
+                return .checked(.available(UpdateOffer(version: fallback.version, pageURL: fallback.pageURL, download: nil)))
+            }
+            return isOfflineError(error) ? .offline : .failed
+        }
+    }
+
+    private nonisolated static func requestRedirect(url: URL, current: String) async throws -> (status: Int, location: String?) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "HEAD"
+        request.setValue("QuotaPet/\(current)", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: Self.sessionConfiguration(resourceTimeout: 25))
+        defer { session.finishTasksAndInvalidate() }
+        let (_, response) = try await session.data(for: request, delegate: NoRedirectGuard())
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (http.statusCode, http.value(forHTTPHeaderField: "Location"))
+    }
+
+    private nonisolated static func requestLatestAPI(url: URL, current: String) async throws -> (status: Int, headers: [String: String], body: Data) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("QuotaPet/\(current)", forHTTPHeaderField: "User-Agent")
         let session = URLSession(configuration: Self.sessionConfiguration(resourceTimeout: 45))
         defer { session.finishTasksAndInvalidate() }
-        guard let (data, response) = try? await session.data(for: request, delegate: RedirectGuard()),
-              let http = response as? HTTPURLResponse else { return .failed }
-        return AppUpdate.classify(status: http.statusCode, header: { http.value(forHTTPHeaderField: $0) },
-                                  body: data, current: current, now: Date())
+        let (data, response) = try await session.data(for: request, delegate: RedirectGuard())
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            if let k = key as? String, let v = value as? String {
+                headers[k.lowercased()] = v
+            }
+        }
+        return (http.statusCode, headers, data)
+    }
+
+    private nonisolated static func isOfflineError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+            return true
+        default:
+            return false
+        }
     }
 
     /// 不存 cookie、不用缓存、不带凭据，同时限制总资源超时（防止慢速连接永久卡住）
@@ -122,27 +239,32 @@ final class AppUpdater {
     func install() {
         guard let offer = state.update.offer, !state.update.busy else { return }
         if case .failed = state.update {
-            NSWorkspace.shared.open(offer.pageURL)
+            openURL(offer.pageURL)
             return
         }
         guard let download = offer.download, let target = InstallTarget.current() else {
-            NSWorkspace.shared.open(offer.pageURL)
+            openURL(offer.pageURL)
             return
         }
-        set(.downloading(offer))
+        fetchTask?.cancel()
+        fetchTask = nil
+        _ = machine.beginDownload(offer)
+        syncFromMachine()
         Task {
             do {
                 let staged = try await Task.detached(priority: .userInitiated) {
                     try await Self.prepare(download, version: offer.version, target: target)
                 }.value
-                set(.installing(offer))
+                machine.beginInstalling(offer)
+                syncFromMachine()
                 try Self.launchSwap(staged, target: target)
                 prepareExit()
                 // 给脚本一点时间开始等待，再退出
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 NSApp.terminate(nil)
             } catch {
-                set(.failed(offer, (error as? UpdateError)?.message ?? error.localizedDescription))
+                machine.failInstall(offer, reason: (error as? UpdateError)?.message ?? error.localizedDescription)
+                syncFromMachine()
             }
         }
     }
@@ -291,5 +413,13 @@ private final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(request.url.map(AppUpdate.allowsRedirect) == true ? request : nil)
+    }
+}
+
+/// 不跟随跳转：直接拿到 302 Location（用于两段式更新探测第一步，避免拉网页和消耗 api.github.com 额度）
+private final class NoRedirectGuard: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

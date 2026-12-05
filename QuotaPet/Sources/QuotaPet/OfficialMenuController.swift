@@ -193,6 +193,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         if settings.allowsSystemActions {
             updater.onChange = { [weak self] in self?.rebuild() }
             updater.prepareExit = { [weak self] in
+                self?.updater.stop()
                 self?.agySetupTimer?.invalidate()
                 self?.claudeSetupTimer?.invalidate()
                 self?.agyMonitor.stop()
@@ -490,17 +491,38 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         refresh.representedObject = settings.officialPetChoice.entry
         refresh.keyEquivalent = "r"
         refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
-        if case .rateLimited(let until) = state.update {
+        switch state.update {
+        case .none:
+            break
+        case .checking:
+            let checking = action(tr("正在检查更新…", "Checking for Updates…"), #selector(recheckUpdate), in: menu)
+            checking.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+            checking.isEnabled = false
+            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
+            page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
+        case .rateLimited(let until):
             let now = Date()
+            let clock = Fmt.clock(AppUpdate.displayClockDate(for: until), now: now)
             let recheck = action(state.update.canRecheck(now: now) ? tr("重新检查更新", "Check for Updates Again")
-                                     : tr("检查更新被 GitHub 限流，\(Fmt.clock(until, now: now)) 后可重查",
-                                          "Update check rate-limited by GitHub; retry after \(Fmt.clock(until, now: now))"),
+                                     : tr("检查更新被 GitHub 限流，\(clock) 后可重查",
+                                          "Update check rate-limited by GitHub; retry after \(clock)"),
                                  #selector(recheckUpdate), in: menu)
             recheck.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
             recheck.isEnabled = state.update.canRecheck(now: now)
             let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
             page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
-        } else if let offer = state.update.offer {
+        case .recheckFailed(let until):
+            let now = Date()
+            let clock = Fmt.clock(AppUpdate.displayClockDate(for: until), now: now)
+            let recheck = action(state.update.canRecheck(now: now) ? tr("重新检查更新", "Check for Updates Again")
+                                     : tr("刚才检查更新没成功，\(clock) 后可重查",
+                                          "Update check didn't succeed; retry after \(clock)"),
+                                 #selector(recheckUpdate), in: menu)
+            recheck.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+            recheck.isEnabled = state.update.canRecheck(now: now)
+            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
+            page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
+        case .available(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _):
             let title: String
             switch state.update {
             case .downloading, .installing: title = tr("正在更新到 \(offer.version)…", "Updating to \(offer.version)…")
@@ -833,9 +855,9 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         refresh(sender.representedObject as? OfficialQuotaEntry ?? settings.officialPetChoice.entry)
     }
 
-    /// 有新版时安装；限流（没查到新版）时打开发布页
+    /// 更新主动作分派已收口在 AppUpdater.performPrimaryAction()
     @objc private func installUpdate() {
-        if case .rateLimited = state.update { updater.openReleasePage() } else { updater.install() }
+        updater.performPrimaryAction()
     }
 
     @objc private func recheckUpdate() {
@@ -1000,6 +1022,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     }
 
     @objc private func quit() {
+        if settings.allowsSystemActions { updater.stop() }
         agySetupTimer?.invalidate()
         claudeSetupTimer?.invalidate()
         agyMonitor.stop()
