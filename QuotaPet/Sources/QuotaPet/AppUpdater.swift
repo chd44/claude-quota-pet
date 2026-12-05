@@ -29,8 +29,9 @@ final class AppUpdater {
     }
 
     func start() {
+        restoreRateLimit()
         check()
-        // 每小时看一眼到没到一天；真正的请求一天最多一次
+        // 每小时看一眼到没到一天；自动请求一天最多一次（限流到期后的重查只由用户点击触发）
         let timer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.check() }
         }
@@ -40,38 +41,69 @@ final class AppUpdater {
 
     func settingChanged() {
         if settings.checkForUpdates {
+            restoreRateLimit()
             check()
         } else if !state.update.busy {
             set(.none)
         }
     }
 
+    /// 重启、重新打开检查更新后：上次被限流的提示接着显示，到期后能手动重查（不盖掉已经查到的新版本）
+    private func restoreRateLimit() {
+        guard settings.checkForUpdates, state.update == .none,
+              let until = AppUpdate.restoredRateLimit(settings.updateRateLimitedUntil, now: Date()) else { return }
+        set(.rateLimited(until: until))
+    }
+
     func check() {
-        guard settings.checkForUpdates, !checking, !state.update.busy, let current = Self.currentVersion,
-              AppUpdate.shouldCheck(lastAttempt: settings.updateLastAttempt, now: Date()) else { return }
+        guard settings.checkForUpdates, AppUpdate.shouldCheck(lastAttempt: settings.updateLastAttempt, now: Date()) else { return }
+        fetch()
+    }
+
+    /// 限流到期后用户点了「重新检查」：只在点击时查这一次
+    func recheck() {
+        guard settings.checkForUpdates, !checking, state.update.canRecheck(now: Date()) else { return }
+        // 先把按钮收回去：查询期间不能连点，查询没结果（断网等）时也至少隔一分钟才能再点
+        let retry = Date().addingTimeInterval(AppUpdate.rateLimitMinimum)
+        settings.updateRateLimitedUntil = retry
+        set(.rateLimited(until: retry))
+        fetch()
+    }
+
+    func openReleasePage() {
+        NSWorkspace.shared.open(state.update.offer?.pageURL ?? AppUpdate.releasesPage)
+    }
+
+    private func fetch() {
+        guard !checking, !state.update.busy, let current = Self.currentVersion else { return }
         settings.updateLastAttempt = Date()
         checking = true
         Task {
-            let result = await Self.fetchLatest(current: current)
+            let outcome = await Self.fetchLatest(current: current)
             checking = false
             guard settings.checkForUpdates, !state.update.busy else { return }
-            switch result {
-            case .available(let offer)?: set(.available(offer))
-            case .upToDate?: set(.none)
-            case nil: break  // 没查到：保留上次的结果，明天再查
+            switch outcome {
+            case .checked(let result):
+                settings.updateRateLimitedUntil = nil
+                if case .available(let offer) = result { set(.available(offer)) } else { set(.none) }
+            case .rateLimited(let until):
+                settings.updateRateLimitedUntil = until
+                if state.update.offer == nil { set(.rateLimited(until: until)) }
+            case .failed: break  // 别的失败：保留上次的结果，明天再查
             }
         }
     }
 
-    nonisolated static func fetchLatest(current: String) async -> AppUpdate.Result? {
+    nonisolated static func fetchLatest(current: String) async -> AppUpdate.Outcome {
         var request = URLRequest(url: AppUpdate.latestReleaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("QuotaPet/\(current)", forHTTPHeaderField: "User-Agent")
         let session = URLSession(configuration: Self.sessionConfiguration(resourceTimeout: 45))
         defer { session.finishTasksAndInvalidate() }
         guard let (data, response) = try? await session.data(for: request, delegate: RedirectGuard()),
-              (response as? HTTPURLResponse)?.statusCode == 200, data.count < 2_000_000 else { return nil }
-        return AppUpdate.parse(data, current: current)
+              let http = response as? HTTPURLResponse else { return .failed }
+        return AppUpdate.classify(status: http.statusCode, header: { http.value(forHTTPHeaderField: $0) },
+                                  body: data, current: current, now: Date())
     }
 
     /// 不存 cookie、不用缓存、不带凭据，同时限制总资源超时（防止慢速连接永久卡住）

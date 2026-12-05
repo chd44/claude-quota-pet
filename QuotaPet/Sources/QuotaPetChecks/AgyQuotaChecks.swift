@@ -66,7 +66,7 @@ func checkAgyQuotaParser() {
     check(AgyQuotaParser.parse("\u{1B}[2J\u{1B}[H" + panel).remainingPercent == 24.25, "agy 接受终端清屏 ANSI 而不泄漏控制符")
     check(AgyQuotaParser.parse(panel.replacingOccurrences(of: "GEMINI MODELS", with: "UNKNOWN MODELS")).status == .unknown, "agy 新模型组格式须重新核实")
 
-    // 某组每周额度用完时，五小时窗口只写停用说明（合成版式，按外部修复构建里的标记搭建，尚未对照真实画面）：
+    // 某组每周额度用完时，五小时窗口只写停用说明（合成版式；真实画面的版式见下面 realDisabledPanel）：
     // 其余三个窗口照常读出，不再整屏作废、等到超时
     let exhaustedBar = "[██░░] 24.25%\nRefreshes in 72h 15m\n  Five Hour Limit Remaining\n[████] 100.00%\nQuota available"
     let disabledLine = "Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply."
@@ -112,6 +112,48 @@ func checkAgyQuotaParser() {
           "agy 停用说明只顶替五小时窗口，不顶替每周窗口")
     check(AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: disabledLine, with: disabledLine + "\n[████] 100.00%")).status == .unknown,
           "agy 同一窗口既写停用又给百分比时判未知")
+    // 按 2026-12-05 用户反馈里 agy 1.5.24 的真实画面版式搭建（账号、路径换成占位）：刷新时间带天数，
+    // 停用说明后面没有 Refreshes 行、句尾还有「几天几小时后完全恢复」
+    let realDisabledPanel = """
+    └ Models & Quota
+
+      Account: user@example.com
+
+    GEMINI MODELS
+      Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Orchestrator (Neon)
+
+      Weekly Limit Remaining
+        [██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 11.92%
+        Refreshes in 3d 5h 16m
+
+      Five Hour Limit Remaining
+        [██████████████████████████████████████████████████] 100.00%
+        Quota available
+
+
+    CLAUDE AND GPT MODELS
+      Models within this group: Claude Opus 5.5, Claude Sonnet 5.5
+
+      Weekly Limit Remaining
+        [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0.00%
+        Refreshes in 3d 12h 59m
+
+      Five Hour Limit Remaining
+        Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 3 days, 13 hours.
+
+
+      │Within each group, models share a weekly limit and a 5-hour limit.
+
+      ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close
+    """
+    let realDisabled = AgyQuotaParser.parse(terminal: probeTerminal(realDisabledPanel), now: now)
+    check(realDisabled.status == .available
+          && realDisabled.windows.map { "\($0.group)|\($0.window)|\($0.remainingPercent)" } == ["Gemini|每周|11.92", "Gemini|五小时|100.0", "Claude / GPT|每周|0.0"]
+          && realDisabled.fiveHourDisabledGroups == ["Claude / GPT"],
+          "agy 真实版式：周额度用完、五小时停用时，其余三个窗口照常读出")
+    check(realDisabled.windows.map(\.resetsAt) == [now.addingTimeInterval(3 * 86400 + 5 * 3600 + 16 * 60), nil, now.addingTimeInterval(3 * 86400 + 12 * 3600 + 59 * 60)],
+          "agy 真实版式：带天数的刷新时间按天算，停用说明不改写上一个窗口的刷新时间")
+    check(AgyQuotaParser.settles(realDisabled, notices: [], baseline: []), "agy 真实版式：读到就算读完，不等 45 秒超时")
     // 版式没法对照真实画面：官方不画五小时标签、或说明前带框线和多余空格时也认得出
     let noLabel = AgyQuotaParser.parse(exhaustedPanel.replacingOccurrences(of: "  Five Hour Limit Remaining\n" + disabledLine, with: disabledLine), now: now)
     check(noLabel.status == .available && noLabel.windows.count == 3 && noLabel.remainingPercent == 0,

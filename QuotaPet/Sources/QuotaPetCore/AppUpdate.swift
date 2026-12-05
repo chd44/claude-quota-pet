@@ -73,6 +73,45 @@ public enum AppUpdate {
         case available(UpdateOffer)
     }
 
+    /// 一次查询的结果：查到了、被 GitHub 限流（附可以再查的时间）、或别的失败（不提示，明天再查）
+    public enum Outcome: Equatable, Sendable {
+        case checked(Result)
+        case rateLimited(until: Date)
+        case failed
+    }
+
+    /// 限流时最早多久后、最晚多久后允许手动重查：GitHub 匿名额度按小时恢复；
+    /// 回复里的时间缺失、已经过去或远在未来（本机时钟不准）时，按 1 小时算
+    public static let rateLimitFallback: TimeInterval = 3600
+    public static let rateLimitMinimum: TimeInterval = 60
+    public static let rateLimitMaximum: TimeInterval = 2 * 3600
+
+    /// 按 HTTP 状态和回复头分类。只有 403 / 429 且回复头明确说额度用完（x-ratelimit-remaining 为 0）
+    /// 或要求稍后再试（retry-after）才算限流；其他失败照旧不提示。header 按小写名字查
+    public static func classify(status: Int, header: (String) -> String?, body: Data?, current: String, now: Date) -> Outcome {
+        if status == 200, let body, body.count < 2_000_000, let result = parse(body, current: current) {
+            return .checked(result)
+        }
+        guard status == 403 || status == 429 else { return .failed }
+        let remaining = header("x-ratelimit-remaining")?.trimmingCharacters(in: .whitespaces)
+        let retryAfter = header("retry-after").flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+        guard remaining == "0" || retryAfter != nil else { return .failed }
+        var wait = rateLimitFallback
+        if let retryAfter {
+            wait = retryAfter
+        } else if let reset = header("x-ratelimit-reset").flatMap({ TimeInterval($0.trimmingCharacters(in: .whitespaces)) }) {
+            wait = Date(timeIntervalSince1970: reset).timeIntervalSince(now)
+        }
+        if !(wait >= 0 && wait <= rateLimitMaximum) { wait = rateLimitFallback }
+        return .rateLimited(until: now.addingTimeInterval(max(wait, rateLimitMinimum)))
+    }
+
+    /// 重启后要不要接着显示上次的限流提示：只认最近一天内记下、且不远于最晚重查时间的
+    public static func restoredRateLimit(_ until: Date?, now: Date) -> Date? {
+        guard let until, until.timeIntervalSince(now) <= rateLimitMaximum, now.timeIntervalSince(until) < checkInterval else { return nil }
+        return until
+    }
+
     /// 解析 releases/latest 的回复。读不懂的回复返回 nil（当作这次没查到，明天再查）
     public static func parse(_ data: Data, current: String) -> Result? {
         guard let release = try? JSONDecoder().decode(Release.self, from: data),
@@ -134,12 +173,26 @@ public enum UpdateStatus: Equatable, Sendable {
     case installing(UpdateOffer)
     /// 自动更新没成功：说明原因，按钮改成打开发布页
     case failed(UpdateOffer, String)
+    /// GitHub 限制了同一网络的匿名查询，没查到有没有新版：说明原因、给发布页，到时间后可以手动重查
+    case rateLimited(until: Date)
 
     public var offer: UpdateOffer? {
         switch self {
-        case .none: return nil
+        case .none, .rateLimited: return nil
         case .available(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _): return offer
         }
+    }
+
+    /// 面板和菜单里要不要出现更新这一条
+    public var isVisible: Bool {
+        if case .none = self { return false }
+        return true
+    }
+
+    /// 限流到期了：可以手动重新检查
+    public func canRecheck(now: Date) -> Bool {
+        if case .rateLimited(let until) = self { return now >= until }
+        return false
     }
 
     public var busy: Bool {

@@ -104,6 +104,9 @@ enum OfficialPreviews {
             let updates: [(String, UpdateStatus)] = [
                 ("official-update", .available(offer)),
                 ("official-update-failed", .failed(offer, tr("下载失败", "Download failed"))),
+                // 检查更新被 GitHub 限流：到时间前给发布页，到时间后给「重新检查」
+                ("official-update-ratelimited", .rateLimited(until: now.addingTimeInterval(40 * 60))),
+                ("official-update-ratelimited-ready", .rateLimited(until: now.addingTimeInterval(-60))),
             ]
             for (name, status) in updates {
                 for dark in [false, true] {

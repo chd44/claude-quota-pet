@@ -68,10 +68,43 @@ func checkAppUpdate() {
     check(AppUpdate.latestReleaseURL.absoluteString == "https://api.github.com/repos/\(repo)/releases/latest",
           "只问这个仓库的最新正式版")
 
+    // 按 HTTP 状态和回复头分类：只有回复头明确说限流才提示，重查时间来自回复头并夹在合理范围内
+    func classify(_ status: Int, _ headers: [String: String], body: Data? = nil) -> AppUpdate.Outcome {
+        AppUpdate.classify(status: status, header: { headers[$0] }, body: body, current: "0.4.4", now: now)
+    }
+    let resetIn40 = String(Int(now.timeIntervalSince1970) + 40 * 60)
+    check(classify(200, [:], body: release()) == .checked(.available(good!)) && classify(200, [:], body: release(tag: "v0.4.4")) == .checked(.upToDate),
+          "200：照常解析")
+    check(classify(200, [:], body: Data("x".utf8)) == .failed, "200 但读不懂：当作没查到，不提示")
+    check(classify(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": resetIn40]) == .rateLimited(until: now.addingTimeInterval(40 * 60)),
+          "403 且匿名额度用完：限流，按 GitHub 给的恢复时间重查")
+    check(classify(429, ["retry-after": "120"]) == .rateLimited(until: now.addingTimeInterval(120)), "429 带 retry-after：按它给的秒数")
+    check(classify(403, [:]) == .failed && classify(403, ["x-ratelimit-remaining": "12"]) == .failed && classify(500, ["retry-after": "60"]) == .failed,
+          "回复头没说限流的 403、服务器错误：不当作限流")
+    check(classify(403, ["x-ratelimit-remaining": "0"]) == .rateLimited(until: now.addingTimeInterval(AppUpdate.rateLimitFallback)),
+          "没给恢复时间：按 1 小时")
+    check(classify(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Int(now.timeIntervalSince1970) - 600)])
+          == .rateLimited(until: now.addingTimeInterval(AppUpdate.rateLimitFallback))
+          && classify(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Int(now.timeIntervalSince1970) + 86400)])
+          == .rateLimited(until: now.addingTimeInterval(AppUpdate.rateLimitFallback)),
+          "恢复时间已过去或远在未来（本机时钟不准）：按 1 小时，按钮不会一直锁着")
+    check(classify(429, ["retry-after": "0"]) == .rateLimited(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum)),
+          "让马上重试时也至少隔一分钟")
+    // 重启后接着显示限流提示：最近一天内、不远于最晚重查时间的才认
+    check(AppUpdate.restoredRateLimit(now.addingTimeInterval(1800), now: now) == now.addingTimeInterval(1800)
+          && AppUpdate.restoredRateLimit(now.addingTimeInterval(-1800), now: now) == now.addingTimeInterval(-1800),
+          "重启后：没到期的接着倒计时，到期的直接给「重新检查」")
+    check(AppUpdate.restoredRateLimit(nil, now: now) == nil && AppUpdate.restoredRateLimit(now.addingTimeInterval(-86400), now: now) == nil
+          && AppUpdate.restoredRateLimit(now.addingTimeInterval(86400), now: now) == nil, "一天前的、远在未来的限流记录：不恢复")
+
     // 状态
     let sample = UpdateOffer(version: "0.4.5", pageURL: AppUpdate.releasesPage, download: nil)
     check(UpdateStatus.downloading(sample).busy && UpdateStatus.installing(sample).busy && !UpdateStatus.available(sample).busy
           && UpdateStatus.none.offer == nil && UpdateStatus.failed(sample, "x").offer == sample, "更新状态：下载、安装中算忙")
+    let limited = UpdateStatus.rateLimited(until: now)
+    check(limited.isVisible && limited.offer == nil && !limited.busy && !UpdateStatus.none.isVisible, "限流：面板和菜单显示提示，但没有可安装的版本")
+    check(!limited.canRecheck(now: now.addingTimeInterval(-1)) && limited.canRecheck(now: now) && !UpdateStatus.available(sample).canRecheck(now: now),
+          "限流到期前不能重查，到期后能；别的状态不出重查按钮")
 }
 
 /// Claude 没读到额度时，面板标题像 agy 一样说原因；读到了（哪怕过期）不说

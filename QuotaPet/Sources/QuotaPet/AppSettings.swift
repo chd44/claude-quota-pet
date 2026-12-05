@@ -83,6 +83,11 @@ final class AppSettings: ObservableObject {
         get { defaults.object(forKey: Keys.updateLastAttempt) as? Date }
         set { defaults.set(newValue, forKey: Keys.updateLastAttempt) }
     }
+    /// 上次检查新版本被 GitHub 限流时，可以手动重查的时间；重启后接着显示限流提示。查成功就清掉
+    var updateRateLimitedUntil: Date? {
+        get { defaults.object(forKey: Keys.updateRateLimitedUntil) as? Date }
+        set { defaults.set(newValue, forKey: Keys.updateRateLimitedUntil) }
+    }
     @Published var animatePet: Bool {
         didSet { defaults.set(animatePet, forKey: Keys.animatePet) }
     }
@@ -312,6 +317,7 @@ final class AppSettings: ObservableObject {
         static let autoFollowActive = "autoFollowActive"
         static let checkForUpdates = "checkForUpdates"
         static let updateLastAttempt = "updateLastAttempt"
+        static let updateRateLimitedUntil = "updateRateLimitedUntil"
         static let followStarts = "followStarts"
         static let ownClaudeQuery = "lastOwnClaudeQuery"
         static let codexRejected = "codexRejectedRecords"

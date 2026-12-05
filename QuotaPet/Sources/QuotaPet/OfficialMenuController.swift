@@ -55,6 +55,7 @@ struct OfficialPanelRoot: View {
     var onClaudeCopyStart: () -> Void = {}
     var onRefresh: (OfficialQuotaEntry) -> Void
     var onUpdate: () -> Void = {}
+    var onUpdateRecheck: () -> Void = {}
     /// 页面的自然高度变了（换页签、换页面、读数更新）：外面平滑地把窗口调到这个高度
     var onHeight: (CGFloat) -> Void
     var onQuit: () -> Void
@@ -83,7 +84,7 @@ struct OfficialPanelRoot: View {
                                      onMenu: { state.page = .settings }, onQuit: onQuit,
                                      pokeArtwork: pokeArtwork,
                                      onPoke: { mood in state.chat.poke(mood: mood, now: Date()) },
-                                     update: state.update, onUpdate: onUpdate,
+                                     update: state.update, onUpdate: onUpdate, onUpdateRecheck: onUpdateRecheck,
                                      pinFooter: true, onHeight: onHeight)
             case .settings:
                 ScrollView {
@@ -317,7 +318,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                           },
                           onClaudeCopyStart: { [weak self] in self?.copyClaudeStart() },
                           onRefresh: { [weak self] entry in self?.refresh(entry) },
-                          onUpdate: { [weak self] in self?.updater.install() },
+                          onUpdate: { [weak self] in self?.installUpdate() },
+                          onUpdateRecheck: { [weak self] in self?.updater.recheck() },
                           onHeight: { [weak self] height in self?.setPanelHeight(height) },
                           onQuit: { [weak self] in self?.quit() })
     }
@@ -488,7 +490,17 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         refresh.representedObject = settings.officialPetChoice.entry
         refresh.keyEquivalent = "r"
         refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
-        if let offer = state.update.offer {
+        if case .rateLimited(let until) = state.update {
+            let now = Date()
+            let recheck = action(state.update.canRecheck(now: now) ? tr("重新检查更新", "Check for Updates Again")
+                                     : tr("检查更新被 GitHub 限流，\(Fmt.clock(until, now: now)) 后可重查",
+                                          "Update check rate-limited by GitHub; retry after \(Fmt.clock(until, now: now))"),
+                                 #selector(recheckUpdate), in: menu)
+            recheck.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+            recheck.isEnabled = state.update.canRecheck(now: now)
+            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
+            page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
+        } else if let offer = state.update.offer {
             let title: String
             switch state.update {
             case .downloading, .installing: title = tr("正在更新到 \(offer.version)…", "Updating to \(offer.version)…")
@@ -821,8 +833,13 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         refresh(sender.representedObject as? OfficialQuotaEntry ?? settings.officialPetChoice.entry)
     }
 
+    /// 有新版时安装；限流（没查到新版）时打开发布页
     @objc private func installUpdate() {
-        updater.install()
+        if case .rateLimited = state.update { updater.openReleasePage() } else { updater.install() }
+    }
+
+    @objc private func recheckUpdate() {
+        updater.recheck()
     }
 
     @objc private func openPanel() {
