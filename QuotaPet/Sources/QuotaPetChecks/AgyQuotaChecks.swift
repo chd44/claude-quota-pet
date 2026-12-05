@@ -204,6 +204,24 @@ func checkAgyQuotaParser() {
     let bannerReading = AgyQuotaParser.parse(terminal: bannerTerm, now: now)
     check(bannerReading.status == .available && AgyQuotaParser.settles(bannerReading, notices: AgyQuotaParser.noticeSet(bannerTerm), baseline: ["welcome to the antigravity cli. you are currently not signed in."]),
           "agy 真实停用版式上方残留未登录横幅时仍判为可用并立即结束等待")
+    // 新出现、不认识的模型组（组名里带版本号的小数点）不能被并进上一组：整屏判未知，等核实新格式
+    let unknownGroupBlock = """
+      Five Hour Limit Remaining
+        Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 3 days, 13 hours.
+
+
+    OPENAI GPT-5.5 MODELS
+      Weekly Limit Remaining
+        [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 5.00%
+        Refreshes in 1d
+    """
+    let unknownGroupPanel = realDisabledPanel.replacingOccurrences(of: """
+      Five Hour Limit Remaining
+        Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 3 days, 13 hours.
+    """, with: unknownGroupBlock)
+    check(unknownGroupPanel != realDisabledPanel, "agy 未知模型组用例确实插入了新组")
+    check(AgyQuotaParser.parse(terminal: probeTerminal(unknownGroupPanel), now: now).status == .unknown,
+          "agy 组名带「5.5」这类小数点的未知模型组不并进上一组，整屏判未知")
     let realPresentation = AgyQuotaPresentation(reading: realDisabled, now: now.addingTimeInterval(60))
     check(realPresentation.fiveHourDisabledGroups == ["Claude / GPT"] && realPresentation.primaryWindow?.id == "Gemini · 每周",
           "agy 真实停用读数喂给展示层时，Gemini 组仍为主窗口且 Claude / GPT 标出五小时停用")

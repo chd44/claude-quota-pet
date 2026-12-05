@@ -498,7 +498,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             let checking = action(tr("正在检查更新…", "Checking for Updates…"), #selector(recheckUpdate), in: menu)
             checking.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
             checking.isEnabled = false
-            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
+            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(openUpdateReleasePage), in: menu)
             page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
         case .rateLimited(let until):
             let now = Date()
@@ -509,7 +509,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                                  #selector(recheckUpdate), in: menu)
             recheck.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
             recheck.isEnabled = state.update.canRecheck(now: now)
-            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
+            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(openUpdateReleasePage), in: menu)
             page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
         case .recheckFailed(let until):
             let now = Date()
@@ -520,7 +520,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                                  #selector(recheckUpdate), in: menu)
             recheck.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
             recheck.isEnabled = state.update.canRecheck(now: now)
-            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(installUpdate), in: menu)
+            let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(openUpdateReleasePage), in: menu)
             page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
         case .available(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _):
             let title: String
@@ -858,6 +858,11 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     /// 更新主动作分派已收口在 AppUpdater.performPrimaryAction()
     @objc private func installUpdate() {
         updater.performPrimaryAction()
+    }
+
+    /// 检查中、限流、重查失败时菜单里的「打开发布页…」：任何状态下都直接打开（主动作在检查中什么都不做）
+    @objc private func openUpdateReleasePage() {
+        updater.openReleasePage()
     }
 
     @objc private func recheckUpdate() {

@@ -132,7 +132,8 @@ public enum AgyQuotaParser {
                 .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             let looksLikeUnknownGroupHeader = trimmed == trimmed.uppercased()
                 && trimmed.range(of: "[A-Z]", options: .regularExpression) != nil
-                && !trimmed.contains(":") && !trimmed.contains(".") && !trimmed.contains(",")
+                // 句子标点（冒号、逗号、句末或后跟空格的句点）说明这是全大写的说明文字；模型名里的「5.5」不算
+                && trimmed.range(of: "[:,]|\\.(\\s|$)", options: .regularExpression) == nil
             // 先判定停用说明（支持单行、全大写、窄容器跨行折行、带框线前缀），避免全大写说明被未知组头规则误清
             if let group, window != "每周", !prose.isEmpty, !trimmed.hasPrefix("["),
                !prose.hasPrefix("refreshes in "), !prose.hasPrefix("models within this group"),
