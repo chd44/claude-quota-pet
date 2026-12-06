@@ -8,6 +8,8 @@ struct OfficialSettingsView: View {
     @ObservedObject var settings: AppSettings
     var artwork: (OfficialPetChoice, PetMood) -> NSImage
     var onShellSetup: () -> Void = {}
+    /// 正在运行的版本号（Info.plist）；直接 swift run 没有 Info.plist 时为 nil，显示「开发版本」
+    var appVersion: String? = AppUpdater.currentVersion
     var onBack: () -> Void
 
     var body: some View {
@@ -105,6 +107,14 @@ struct OfficialSettingsView: View {
             }
 
             SettingsGroup(tr("更新", "Updates")) {
+                HStack {
+                    Text(tr("当前版本", "Current version")).font(.system(size: 12))
+                    Spacer(minLength: 8)
+                    Text(appVersion ?? tr("开发版本", "Development build"))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 SwitchRow(tr("每天检查新版本", "Check for new versions daily"),
                           subtitle: tr("每天向 GitHub 查一次 QuotaPet 的最新版本号，不发送任何本机信息。有新版时面板里出现更新按钮，点了才下载，校验后替换并重新打开。",
                                        "Once a day, asks GitHub for QuotaPet’s latest version number and sends nothing about this Mac. When there’s a new version an update button appears in the panel; it only downloads when you click it, then verifies, replaces and reopens the app."),

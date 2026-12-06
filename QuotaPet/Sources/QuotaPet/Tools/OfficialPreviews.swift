@@ -125,7 +125,7 @@ enum OfficialPreviews {
             let lang = language == .zhHans ? "" : "-\(language.rawValue)"
             let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
             for dark in [false, true] {
-                let view = OfficialSettingsView(settings: settings, artwork: artwork, onBack: {})
+                let view = OfficialSettingsView(settings: settings, artwork: artwork, appVersion: "0.4.15", onBack: {})
                 PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
                                       to: dir.appendingPathComponent("official-settings\(lang)\(dark ? "-dark" : "").png"))
             }
