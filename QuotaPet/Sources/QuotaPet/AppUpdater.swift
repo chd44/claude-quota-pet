@@ -120,10 +120,12 @@ final class AppUpdater {
     private func observeWakeAndNetwork() {
         wakeObservations.removeAll()
         wakeCenter.publisher(for: NSWorkspace.willSleepNotification).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.cancelPendingCheck() }
+            Task { @MainActor [weak self] in self?.cancelPendingCheck() }
         }.store(in: &wakeObservations)
         wakeCenter.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.schedulePendingCheck(after: self?.wakeDelay ?? AppUpdate.wakeCheckDelay) }
+            Task { @MainActor [weak self] in
+                self?.schedulePendingCheck(after: self?.wakeDelay ?? AppUpdate.wakeCheckDelay)
+            }
         }.store(in: &wakeObservations)
 
         pathMonitor?.cancel()
@@ -172,6 +174,7 @@ final class AppUpdater {
             syncFromMachine()
             if let gen = transition.fetch { launchFetch(generation: gen) }
         } else {
+            cancelPendingCheck()
             let transition = machine.settingChanged(enabled: false, now: clock())
             if transition.cancel {
                 fetchTask?.cancel()
