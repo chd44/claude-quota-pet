@@ -12,8 +12,9 @@ import QuotaPetCore
 ///   用完就等明天；退避状态存在本机设置里，重启后照样生效
 /// - 电脑唤醒 1 分钟后、网络从断开变成连上 15 秒后各补看一次到没到时间（睡眠会把定时器往后推，电脑也不是时刻联网），
 ///   补查同样受当天窗口和退避限制
-/// - 不带本机信息、不存 cookie；用户点了更新才下载；下载完核对大小和 GitHub 给的 SHA-256，解开后再核对 App 标识、版本号和签名
-/// - 任何一步不对就不替换，改为打开发布页；替换由一个小脚本在本程序退出后完成，失败就还原旧版
+/// - 不带本机信息、不存 cookie；用户点了更新才下载：点的时候先重查一次，装 GitHub 现在的最新版（面板上那版可能是早先查到的）；
+///   下载完核对大小和 GitHub 给的 SHA-256，解开后再核对 App 标识、版本号和签名
+/// - 任何一步不对就不替换，改为打开最新版发布页；替换由一个小脚本在本程序退出后完成，失败就还原旧版
 @MainActor
 final class AppUpdater {
     private let settings: AppSettings
@@ -22,6 +23,10 @@ final class AppUpdater {
     private let clock: () -> Date
     private let fetcher: @Sendable (String, Date) async -> AppUpdate.Outcome
     private let openURL: (URL) -> Void
+    private let installTarget: () -> InstallTarget?
+    /// 测试替身；nil 时真的下载、核对并替换
+    private let performInstall: ((UpdateOffer, UpdateOffer.Download, InstallTarget) async -> Void)?
+    private let installCheckTimeout: TimeInterval
     private var machine: AppUpdateMachine
     private var timer: Timer?
     private var fetchTask: Task<Void, Never>?
@@ -50,8 +55,14 @@ final class AppUpdater {
          wakeCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
          wakeDelay: TimeInterval = AppUpdate.wakeCheckDelay,
          networkDelay: TimeInterval = AppUpdate.networkRecoveryCheckDelay,
-         observesNetwork: Bool = true) {
+         observesNetwork: Bool = true,
+         installTarget: (() -> InstallTarget?)? = nil,
+         performInstall: ((UpdateOffer, UpdateOffer.Download, InstallTarget) async -> Void)? = nil,
+         installCheckTimeout: TimeInterval = AppUpdate.installCheckTimeout) {
         self.settings = settings
+        self.installTarget = installTarget ?? { InstallTarget.current() }
+        self.performInstall = performInstall
+        self.installCheckTimeout = installCheckTimeout
         self.wakeCenter = wakeCenter
         self.wakeDelay = wakeDelay
         self.networkDelay = networkDelay
@@ -81,12 +92,10 @@ final class AppUpdater {
     /// 面板/菜单里的主动作：有新版时自动安装（无安装包或上次安装失败则打开发布页）；限流或重查失败时打开发布页
     func performPrimaryAction() {
         switch state.update {
-        case .none, .checking, .downloading, .installing:
+        case .none, .checking, .preparing, .downloading, .installing:
             return
-        case .rateLimited, .recheckFailed:
+        case .rateLimited, .recheckFailed, .failed:
             openReleasePage()
-        case .failed(let offer, _):
-            openURL(offer.pageURL)
         case .available:
             install()
         }
@@ -199,8 +208,9 @@ final class AppUpdater {
         if let gen { launchFetch(generation: gen) }
     }
 
+    /// 手动下载一律打开「最新版」发布页（releases/latest），不打开早先查到的那版的页面：之后可能又发了更新的版本
     func openReleasePage() {
-        openURL(state.update.offer?.pageURL ?? AppUpdate.releasesPage)
+        openURL(AppUpdate.releasesPage)
     }
 
     private func launchFetch(generation: Int) {
@@ -329,36 +339,78 @@ final class AppUpdater {
 
     // MARK: - 安装
 
+    /// 点了「更新」：先向 GitHub 重查一次最新版（面板上的那版可能是早先查到的，之后又发了新的），
+    /// 装重查到的最新版；重查没拿到结果时按面板上那版装。没有安装包信息或不能原地替换时打开最新版发布页
     func install() {
-        guard let offer = state.update.offer, !state.update.busy else { return }
+        guard let shown = state.update.offer, !state.update.busy else { return }
         if case .failed = state.update {
-            openURL(offer.pageURL)
+            openReleasePage()
             return
         }
-        guard let download = offer.download, let target = InstallTarget.current() else {
-            openURL(offer.pageURL)
+        guard shown.download != nil, let target = installTarget() else {
+            openReleasePage()
             return
         }
         fetchTask?.cancel()
         fetchTask = nil
-        _ = machine.beginDownload(offer)
+        guard machine.beginPreparing(shown) else { return }
         syncFromMachine()
+        let fetcher = self.fetcher
+        let current = currentVersionProvider()
+        let startedAt = clock()
+        let timeout = installCheckTimeout
         Task {
-            do {
-                let staged = try await Task.detached(priority: .userInitiated) {
-                    try await Self.prepare(download, version: offer.version, target: target)
-                }.value
-                machine.beginInstalling(offer)
-                syncFromMachine()
-                try Self.launchSwap(staged, target: target)
-                prepareExit()
-                // 给脚本一点时间开始等待，再退出
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                NSApp.terminate(nil)
-            } catch {
-                machine.failInstall(offer, reason: (error as? UpdateError)?.message ?? error.localizedDescription)
-                syncFromMachine()
+            let fresh: AppUpdate.Outcome = if let current {
+                await Self.withDeadline(timeout) { await fetcher(current, startedAt) }
+            } else { .failed }
+            guard let plan = machine.finishPreparing(shown, fresh: fresh, now: clock()) else { return }
+            syncFromMachine()
+            switch plan {
+            case .upToDate:
+                return
+            case .openPage:
+                openReleasePage()
+            case .install(let offer):
+                guard let download = offer.download else { return }
+                if let performInstall {
+                    await performInstall(offer, download, target)
+                } else {
+                    await downloadAndInstall(offer, download, target: target)
+                }
             }
+        }
+    }
+
+    /// 限时等一个查询结果：到时间还没回来就当没拿到答复（.transient(nil)），并取消那次请求
+    nonisolated static func withDeadline(_ seconds: TimeInterval,
+                                         _ operation: @escaping @Sendable () async -> AppUpdate.Outcome) async -> AppUpdate.Outcome {
+        await withTaskGroup(of: AppUpdate.Outcome?.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .transient(nil)
+        }
+    }
+
+    private func downloadAndInstall(_ offer: UpdateOffer, _ download: UpdateOffer.Download, target: InstallTarget) async {
+        do {
+            let staged = try await Task.detached(priority: .userInitiated) {
+                try await Self.prepare(download, version: offer.version, target: target)
+            }.value
+            machine.beginInstalling(offer)
+            syncFromMachine()
+            try Self.launchSwap(staged, target: target)
+            prepareExit()
+            // 给脚本一点时间开始等待，再退出
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            NSApp.terminate(nil)
+        } catch {
+            machine.failInstall(offer, reason: (error as? UpdateError)?.message ?? error.localizedDescription)
+            syncFromMachine()
         }
     }
 

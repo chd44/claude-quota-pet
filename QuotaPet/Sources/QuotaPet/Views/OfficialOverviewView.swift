@@ -1214,7 +1214,7 @@ struct UpdateBar: View {
         switch status {
         case .none:
             EmptyView()
-        case .checking, .downloading, .installing:
+        case .checking, .preparing, .downloading, .installing:
             ProgressView().controlSize(.small)
         case .rateLimited, .recheckFailed:
             if status.canRecheck(now: now) {
@@ -1236,14 +1236,14 @@ struct UpdateBar: View {
         case .failed, .recheckFailed: return "exclamationmark.circle.fill"
         case .rateLimited: return "clock.badge.exclamationmark.fill"
         case .checking: return "arrow.triangle.2.circlepath"
-        case .none, .available, .downloading, .installing: return "arrow.down.circle.fill"
+        case .none, .available, .preparing, .downloading, .installing: return "arrow.down.circle.fill"
         }
     }
 
     private var tint: Color {
         switch status {
         case .failed, .rateLimited, .recheckFailed: return Color(nsColor: .systemOrange)
-        case .none, .checking, .available, .downloading, .installing: return .accentColor
+        case .none, .checking, .available, .preparing, .downloading, .installing: return .accentColor
         }
     }
 
@@ -1252,6 +1252,7 @@ struct UpdateBar: View {
         switch status {
         case .none: return ""
         case .checking: return tr("正在检查有没有新版本…", "Checking for updates…")
+        case .preparing: return tr("正在确认最新版本…", "Checking for the latest version…")
         case .downloading: return tr("正在下载 \(version)…", "Downloading \(version)…")
         case .installing: return tr("正在安装，马上重新打开…", "Installing, reopening shortly…")
         case .failed: return tr("没能自动更新到 \(version)", "Couldn't update to \(version) automatically")
@@ -1263,7 +1264,7 @@ struct UpdateBar: View {
 
     private func detail(now: Date) -> String? {
         switch status {
-        case .none, .checking, .downloading, .installing:
+        case .none, .checking, .preparing, .downloading, .installing:
             return nil
         case .rateLimited where status.canRecheck(now: now):
             return tr("GitHub 限制了同一网络的匿名查询，现在可以重新检查", "GitHub limited anonymous requests from this network; you can check again now")

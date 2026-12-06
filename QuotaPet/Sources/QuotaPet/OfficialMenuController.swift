@@ -522,11 +522,12 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             recheck.isEnabled = state.update.canRecheck(now: now)
             let page = action(tr("打开发布页…", "Open the Release Page…"), #selector(openUpdateReleasePage), in: menu)
             page.image = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: nil)
-        case .available(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _):
+        case .available(let offer), .preparing(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _):
             let title: String
             switch state.update {
+            case .preparing: title = tr("正在确认最新版本…", "Checking for the latest version…")
             case .downloading, .installing: title = tr("正在更新到 \(offer.version)…", "Updating to \(offer.version)…")
-            case .failed: title = tr("打开 \(offer.version) 的发布页…", "Open the \(offer.version) release page…")
+            case .failed: title = tr("打开发布页…", "Open the Release Page…")
             default: title = tr("更新到 \(offer.version)…", "Update to \(offer.version)…")
             }
             let update = action(title, #selector(installUpdate), in: menu)

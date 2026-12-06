@@ -366,6 +366,81 @@ func checkAppUpdate() {
         check(off.transientFailures == 0 && off.retryAt == nil && off.timerTick(enabled: true, now: now.addingTimeInterval(AppUpdate.tickInterval)) != nil,
               "本机没网：请求没发出去，不计重试次数，下一跳再查")
     }
+
+    // 点「更新」时先重查：始终装 GitHub 现在的最新版，而不是面板上早先查到的那版（2026-12-06 用户要求）
+    do {
+        func full(_ v: String) -> UpdateOffer {
+            UpdateOffer(version: v, pageURL: URL(string: "https://github.com/\(repo)/releases/tag/v\(v)")!,
+                        download: .init(url: URL(string: "https://github.com/\(repo)/releases/download/v\(v)/QuotaPet-\(v).zip")!,
+                                        sha256: digest, size: 1000))
+        }
+        func page(_ v: String) -> UpdateOffer {
+            UpdateOffer(version: v, pageURL: URL(string: "https://github.com/\(repo)/releases/tag/v\(v)")!, download: nil)
+        }
+        let shown = full("0.4.13")
+        check(AppUpdate.installPlan(shown: shown, fresh: .checked(.available(full("0.4.14")))) == .install(full("0.4.14")),
+              "点更新时已经发了更新的版本：装最新的，不装面板上那版")
+        check(AppUpdate.installPlan(shown: shown, fresh: .transient(page("0.4.14"))) == .openPage(page("0.4.14"))
+              && AppUpdate.installPlan(shown: shown, fresh: .checked(.available(page("0.4.14")))) == .openPage(page("0.4.14")),
+              "最新版拿不到安装包信息：打开最新版的发布页，不退回去装旧的")
+        check(AppUpdate.installPlan(shown: shown, fresh: .transient(page("0.4.13"))) == .install(shown)
+              && AppUpdate.installPlan(shown: shown, fresh: .checked(.available(page("v0.4.13")))) == .install(shown),
+              "重查只确认到同一版本（没拿到安装包信息）：用面板上那份带安装包信息的装")
+        check(AppUpdate.installPlan(shown: shown, fresh: .checked(.available(full("0.4.13")))) == .install(full("0.4.13")),
+              "重查到同一版本：照常装")
+        check(AppUpdate.installPlan(shown: shown, fresh: .checked(.upToDate)) == .upToDate,
+              "GitHub 说正在用的就是最新版（之前那版被撤下）：不装")
+        check([AppUpdate.Outcome.offline, .failed, .transient(nil), .rateLimited(until: now)].allSatisfy {
+                  AppUpdate.installPlan(shown: shown, fresh: $0) == .install(shown) }
+              && AppUpdate.installPlan(shown: page("0.4.13"), fresh: .failed) == .openPage(page("0.4.13")),
+              "重查没拿到结果：确认不了有没有更新的，按面板上那版处理")
+
+        var m = AppUpdateMachine(lastAttempt: now.addingTimeInterval(-3600))
+        m.finishFetch(generation: m.timerTick(enabled: true, now: now.addingTimeInterval(90000)) ?? -1,
+                      outcome: .checked(.available(shown)), enabled: true, now: now.addingTimeInterval(90000))
+        let t = now.addingTimeInterval(90000 + 7200)
+        check(m.status == .available(shown) && m.beginPreparing(shown) && m.status == .preparing(shown) && m.status.busy
+              && m.status.offer == shown, "点更新：进入确认最新版状态，算忙")
+        check(!m.beginPreparing(shown) && !m.beginDownload(shown), "确认期间重复点击不再发起")
+        check(m.timerTick(enabled: true, now: t.addingTimeInterval(90000)) == nil
+              && m.recheck(enabled: true, now: t) == nil, "确认期间后台检查和手动重查都不插进来")
+        _ = m.settingChanged(enabled: false, now: t)
+        check(m.status == .preparing(shown), "确认期间关掉检查开关不打断这次更新")
+        check(m.finishPreparing(shown, fresh: .checked(.available(full("0.4.14"))), now: t) == .install(full("0.4.14"))
+              && m.status == .downloading(full("0.4.14")) && m.lastAttempt == t,
+              "确认到更新的版本：直接下载最新版，这次重查也算查过")
+        check(m.finishPreparing(shown, fresh: .checked(.upToDate), now: t) == nil, "不在确认状态时，迟到的结果不改状态")
+
+        var slow = AppUpdateMachine(lastAttempt: now.addingTimeInterval(-90000), retryAt: now.addingTimeInterval(-60), transientFailures: 2)
+        slow.finishFetch(generation: slow.timerTick(enabled: true, now: now) ?? -1, outcome: .checked(.available(shown)), enabled: true, now: now)
+        let bg = slow.timerTick(enabled: true, now: now.addingTimeInterval(90000))
+        check(bg != nil && slow.beginPreparing(shown) && !slow.checking, "点更新作废在途的后台检查")
+        if let bg { slow.finishFetch(generation: bg, outcome: .checked(.upToDate), enabled: true, now: now.addingTimeInterval(90001)) }
+        check(slow.status == .preparing(shown), "被作废的后台结果不覆盖确认状态")
+        let before = (slow.lastAttempt, slow.retryAt, slow.transientFailures)
+        check(slow.finishPreparing(shown, fresh: .transient(nil), now: now.addingTimeInterval(90002)) == .install(shown)
+              && slow.status == .downloading(shown) && slow.lastAttempt == before.0 && slow.retryAt == before.1
+              && slow.transientFailures == before.2, "重查没拿到答复：按面板上那版装，不动自动检查的记账")
+
+        var pageOnly = AppUpdateMachine(lastAttempt: now.addingTimeInterval(-3600))
+        _ = pageOnly.beginPreparing(shown)
+        check(pageOnly.finishPreparing(shown, fresh: .transient(page("0.4.14")), now: now) == .openPage(page("0.4.14"))
+              && pageOnly.status == .available(page("0.4.14")), "最新版只能去发布页：按钮换成最新版、去发布页")
+        var gone = AppUpdateMachine(lastAttempt: now.addingTimeInterval(-3600))
+        _ = gone.beginPreparing(shown)
+        check(gone.finishPreparing(shown, fresh: .checked(.upToDate), now: now) == .upToDate && gone.status == .none,
+              "已是最新：收起更新按钮")
+
+        // 后台检查只确认到更新的版本（API 没答复）：按钮换成更新的那版，同一版本不把带安装包信息的换掉
+        var bgNewer = AppUpdateMachine(lastAttempt: now.addingTimeInterval(-90000))
+        bgNewer.finishFetch(generation: bgNewer.timerTick(enabled: true, now: now) ?? -1, outcome: .checked(.available(shown)), enabled: true, now: now)
+        let later = now.addingTimeInterval(90000)
+        bgNewer.finishFetch(generation: bgNewer.timerTick(enabled: true, now: later) ?? -1, outcome: .transient(page("0.4.13")), enabled: true, now: later)
+        check(bgNewer.status == .available(shown), "跳转只确认到同一版本：保留带安装包信息的按钮")
+        let later2 = later.addingTimeInterval(AppUpdate.transientBackoff[0])
+        bgNewer.finishFetch(generation: bgNewer.timerTick(enabled: true, now: later2) ?? -1, outcome: .transient(page("0.4.14")), enabled: true, now: later2)
+        check(bgNewer.status == .available(page("0.4.14")), "跳转确认到更新的版本：按钮换成最新版")
+    }
 }
 
 /// Claude 没读到额度时，面板标题像 agy 一样说原因；读到了（哪怕过期）不说

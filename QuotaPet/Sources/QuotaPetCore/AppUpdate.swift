@@ -69,6 +69,8 @@ public enum AppUpdate {
     /// 没拿到 GitHub 答复（超时、DNS、连不上、TLS、连接中断、5xx）后的重试间隔：依次 15 分钟、30 分钟、1 小时、2 小时；
     /// 再失败就算这天查过了，明天再查。所以一个 24 小时窗口里最多自动检查 1 + 4 轮（每轮两段式，一到两个请求）
     public static let transientBackoff: [TimeInterval] = [15 * 60, 30 * 60, 3600, 2 * 3600]
+    /// 点「更新」后确认最新版最多等这么久：网络卡住时不让人干等，超时按「没拿到结果」装面板上那版
+    public static let installCheckTimeout: TimeInterval = 10
 
     /// 上次有结果（查到、被限流、或明天多半还一样的失败）满一天才再查；上次的时间在未来（改过系统时钟）也重新查
     public static func shouldCheck(lastAttempt: Date?, now: Date) -> Bool {
@@ -101,6 +103,43 @@ public enum AppUpdate {
         case offline
         case transient(UpdateOffer?)
         case failed
+    }
+
+    /// 用户点了「更新」后先重查一次，按重查结果决定装哪一版：始终装 GitHub 现在的最新版，而不是面板上早先查到的那版
+    public enum InstallPlan: Equatable, Sendable {
+        /// 带安装包信息：自动下载、核对并替换
+        case install(UpdateOffer)
+        /// 最新版没有可核对的安装包信息：打开它的发布页手动下载
+        case openPage(UpdateOffer)
+        /// GitHub 说正在用的就是最新版（之前看到的那版已被撤下）：不装，收起按钮
+        case upToDate
+    }
+
+    /// - 重查拿到了最新版：比面板上的新就装最新的；版本相同就用带安装包信息的那份
+    /// - 重查没拿到结果（没网、超时、限流、读不懂）：确认不了有没有更新的，按面板上那版装
+    public static func installPlan(shown: UpdateOffer, fresh: Outcome) -> InstallPlan {
+        let latest: UpdateOffer?
+        switch fresh {
+        case .checked(.upToDate): return .upToDate
+        case .checked(.available(let offer)): latest = offer
+        case .transient(let offer): latest = offer
+        case .rateLimited, .offline, .failed: latest = nil
+        }
+        var chosen = latest ?? shown
+        if let latest, latest.download == nil, shown.download != nil, isSameVersion(latest, shown) {
+            chosen = shown
+        }
+        return chosen.download != nil ? .install(chosen) : .openPage(chosen)
+    }
+
+    public static func isSameVersion(_ a: UpdateOffer, _ b: UpdateOffer) -> Bool {
+        guard let x = AppVersion(a.version), let y = AppVersion(b.version) else { return a.version == b.version }
+        return x == y
+    }
+
+    public static func isNewer(_ a: UpdateOffer, than b: UpdateOffer) -> Bool {
+        guard let x = AppVersion(a.version), let y = AppVersion(b.version) else { return false }
+        return x > y
     }
 
     /// 网络层错误归类（URLError 的 code）：本机没网、暂时连不上、还是别的
@@ -295,6 +334,8 @@ public enum UpdateStatus: Equatable, Sendable {
     /// 用户手动点击「重新检查」进行中（后台自动检查不切到这里）
     case checking
     case available(UpdateOffer)
+    /// 点了「更新」：先向 GitHub 确认现在的最新版，再决定下载哪一版
+    case preparing(UpdateOffer)
     case downloading(UpdateOffer)
     case installing(UpdateOffer)
     /// 自动更新没成功：说明原因，按钮改成打开发布页
@@ -307,7 +348,7 @@ public enum UpdateStatus: Equatable, Sendable {
     public var offer: UpdateOffer? {
         switch self {
         case .none, .checking, .rateLimited, .recheckFailed: return nil
-        case .available(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _): return offer
+        case .available(let offer), .preparing(let offer), .downloading(let offer), .installing(let offer), .failed(let offer, _): return offer
         }
     }
 
@@ -338,7 +379,7 @@ public enum UpdateStatus: Equatable, Sendable {
 
     public var busy: Bool {
         switch self {
-        case .downloading, .installing: return true
+        case .preparing, .downloading, .installing: return true
         default: return false
         }
     }
@@ -455,7 +496,7 @@ public struct AppUpdateMachine: Equatable, Sendable {
             }
         case .transient(let offer):
             // 跳转已确认有新版、只是 API 没答复：先把按钮显示出来（去发布页），重试时再补安装包信息
-            if let offer, status.offer == nil {
+            if let offer, status.offer.map({ AppUpdate.isNewer(offer, than: $0) }) ?? true {
                 status = .available(offer)
             } else if wasManual, status.offer == nil {
                 status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
@@ -482,6 +523,36 @@ public struct AppUpdateMachine: Equatable, Sendable {
         }
         status = .downloading(offer)
         return true
+    }
+
+    /// 点了「更新」：先作废在途的后台检查，进入「确认最新版」状态（busy，后台检查和开关都不会改它）
+    @discardableResult
+    public mutating func beginPreparing(_ offer: UpdateOffer) -> Bool {
+        guard !status.busy else { return false }
+        if checking {
+            checking = false
+            manualInFlight = false
+            generation += 1
+        }
+        status = .preparing(offer)
+        return true
+    }
+
+    /// 点「更新」后的重查回来了：定下装哪一版。重查成功也算这天查过了（和手动重查一样记账）；手动重查不动自动重试的退避次数
+    public mutating func finishPreparing(_ shown: UpdateOffer, fresh: AppUpdate.Outcome, now: Date) -> AppUpdate.InstallPlan? {
+        guard case .preparing = status else { return nil }
+        if case .checked = fresh {
+            lastAttempt = now
+            rateLimitedUntil = nil
+            clearRetry()
+        }
+        let plan = AppUpdate.installPlan(shown: shown, fresh: fresh)
+        switch plan {
+        case .install(let offer): status = .downloading(offer)
+        case .openPage(let offer): status = .available(offer)
+        case .upToDate: status = .none
+        }
+        return plan
     }
 
     public mutating func beginInstalling(_ offer: UpdateOffer) {

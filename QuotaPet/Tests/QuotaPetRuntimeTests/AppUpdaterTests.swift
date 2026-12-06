@@ -518,4 +518,143 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(opened, [AppUpdate.releasesPage, AppUpdate.releasesPage])
         updater.stop()
     }
+
+    func testManualDownloadAlwaysOpensLatestReleasePageAndBusyStatesIgnoreClicks() async {
+        let defaults = TransientDefaults()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state = OfficialPanelState()
+        var opened: [URL] = []
+        let fetches = CallCounter()
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { "0.4.12" },
+                                 now: { now }, fetchLatest: { _, _ in await fetches.increment(); return .failed },
+                                 openURL: { opened.append($0) })
+        let oldPage = URL(string: "https://github.com/\(AppUpdate.repository)/releases/tag/v0.4.13")!
+        let old = UpdateOffer(version: "0.4.13", pageURL: oldPage, download: nil)
+        // 安装失败、只能去发布页的旧版本：都打开「最新版」发布页，不打开早先那版的页面
+        state.update = .failed(old, "下载失败")
+        updater.performPrimaryAction()
+        state.update = .available(old)
+        updater.performPrimaryAction()
+        XCTAssertEqual(opened, [AppUpdate.releasesPage, AppUpdate.releasesPage])
+        // 正在确认最新版 / 下载 / 安装时，再点不起作用
+        opened.removeAll()
+        for busy in [UpdateStatus.preparing(old), .downloading(old), .installing(old)] {
+            state.update = busy
+            updater.performPrimaryAction()
+            updater.install()
+        }
+        XCTAssertEqual(opened, [])
+        let fetchCount = await fetches.count
+        XCTAssertEqual(fetchCount, 0)
+        updater.stop()
+    }
+
+    // MARK: - 点「更新」：先重查，装 GitHub 现在的最新版
+
+    nonisolated private func full(_ v: String) -> UpdateOffer {
+        UpdateOffer(version: v, pageURL: URL(string: "https://github.com/\(AppUpdate.repository)/releases/tag/v\(v)")!,
+                    download: .init(url: URL(string: "https://github.com/\(AppUpdate.repository)/releases/download/v\(v)/QuotaPet-\(v).zip")!,
+                                    sha256: String(repeating: "ab", count: 32), size: 1000))
+    }
+    nonisolated private func pageOnly(_ v: String) -> UpdateOffer {
+        UpdateOffer(version: v, pageURL: URL(string: "https://github.com/\(AppUpdate.repository)/releases/tag/v\(v)")!, download: nil)
+    }
+    private let fakeTarget = AppUpdater.InstallTarget(app: URL(fileURLWithPath: "/nonexistent/QuotaPet.app"),
+                                                      bundleID: "dev.quotapet.app", pid: 1, desktopAutostart: false)
+
+    private final class InstallSpy {
+        var installed: [String] = []
+        var opened: [URL] = []
+        var statuses: [UpdateStatus] = []
+    }
+
+    /// 面板上是 shown；点「更新」时重查返回 fresh。返回装了哪版、打开了什么，以及过程中的状态
+    private func clickUpdate(shown: UpdateOffer, fresh: @escaping @Sendable () async -> AppUpdate.Outcome,
+                             settings: AppSettings, timeout: TimeInterval = AppUpdate.installCheckTimeout,
+                             midFlight: ((AppUpdater) -> Void)? = nil,
+                             done: @escaping (InstallSpy, UpdateStatus) -> Bool) async -> (InstallSpy, OfficialPanelState) {
+        let state = OfficialPanelState()
+        let spy = InstallSpy()
+        let target = fakeTarget
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { "0.4.12" },
+                                 now: { Date(timeIntervalSince1970: 1_800_000_000) }, fetchLatest: { _, _ in await fresh() },
+                                 openURL: { spy.opened.append($0) }, observesNetwork: false,
+                                 installTarget: { target },
+                                 performInstall: { offer, _, _ in spy.installed.append(offer.version) },
+                                 installCheckTimeout: timeout)
+        updater.onChange = { spy.statuses.append(state.update) }
+        state.update = .available(shown)
+        updater.performPrimaryAction()
+        midFlight?(updater)
+        let finished = await waitFor { done(spy, state.update) }
+        XCTAssertTrue(finished, "点更新后的流程没走完")
+        updater.stop()
+        return (spy, state)
+    }
+
+    func testClickingUpdateInstallsNewerVersionPublishedSinceTheButtonAppeared() async {
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let (spy, state) = await clickUpdate(shown: full("0.4.13"), fresh: { .checked(.available(self.full("0.4.14"))) },
+                                             settings: settings) { spy, _ in !spy.installed.isEmpty }
+        XCTAssertEqual(spy.installed, ["0.4.14"])
+        XCTAssertEqual(spy.statuses.first, .preparing(full("0.4.13")))
+        XCTAssertEqual(state.update, .downloading(full("0.4.14")))
+        XCTAssertEqual(spy.opened, [])
+    }
+
+    func testClickingUpdateFallsBackToShownVersionWhenRecheckGetsNoAnswer() async {
+        for outcome in [AppUpdate.Outcome.transient(nil), .offline, .rateLimited(until: Date(timeIntervalSince1970: 1_800_003_600)), .failed] {
+            let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+            settings.updateRetryAt = Date(timeIntervalSince1970: 1_800_000_600)
+            settings.updateTransientFailures = 2
+            let (spy, _) = await clickUpdate(shown: full("0.4.13"), fresh: { outcome }, settings: settings) { spy, _ in !spy.installed.isEmpty }
+            XCTAssertEqual(spy.installed, ["0.4.13"], "\(outcome)")
+            XCTAssertEqual(settings.updateRetryAt, Date(timeIntervalSince1970: 1_800_000_600), "点更新的重查不动自动重试记账：\(outcome)")
+            XCTAssertEqual(settings.updateTransientFailures, 2, "\(outcome)")
+        }
+    }
+
+    func testClickingUpdateOpensLatestReleasePageWhenNewestHasNoVerifiableDownload() async {
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let (spy, state) = await clickUpdate(shown: full("0.4.13"), fresh: { .transient(self.pageOnly("0.4.14")) },
+                                             settings: settings) { spy, _ in !spy.opened.isEmpty }
+        XCTAssertEqual(spy.installed, [])
+        XCTAssertEqual(spy.opened, [AppUpdate.releasesPage])
+        XCTAssertEqual(state.update, .available(pageOnly("0.4.14")))
+    }
+
+    func testClickingUpdateHidesButtonWhenGitHubSaysAlreadyLatest() async {
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let (spy, state) = await clickUpdate(shown: full("0.4.13"), fresh: { .checked(.upToDate) },
+                                             settings: settings) { _, status in status == .none }
+        XCTAssertEqual(spy.installed, [])
+        XCTAssertEqual(spy.opened, [])
+        XCTAssertEqual(state.update, .none)
+    }
+
+    func testTurningChecksOffWhileConfirmingStillFinishesTheUpdate() async {
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let pending = PendingUpdateFetch()
+        let (spy, _) = await clickUpdate(shown: full("0.4.13"), fresh: { await pending.fetch("0.4.12", Date()) }, settings: settings,
+                                         midFlight: { updater in
+                                             settings.checkForUpdates = false
+                                             updater.settingChanged()
+                                             Task { _ = await self.waitFor { await pending.calls == 1 }
+                                                    await pending.finish(.checked(.available(self.full("0.4.14")))) }
+                                         }) { spy, _ in !spy.installed.isEmpty }
+        XCTAssertEqual(spy.installed, ["0.4.14"])
+    }
+
+    func testClickingUpdateDoesNotWaitLongOnAHungNetwork() async {
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let pending = PendingUpdateFetch()
+        let started = ProcessInfo.processInfo.systemUptime
+        let (spy, _) = await clickUpdate(shown: full("0.4.13"), fresh: { await pending.fetch("0.4.12", Date()) }, settings: settings,
+                                         timeout: 0.1) { spy, _ in !spy.installed.isEmpty }
+        XCTAssertEqual(spy.installed, ["0.4.13"], "确认卡住超时后按面板上那版装")
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 1.5)
+        let cancelled = await waitFor { await pending.cancelledCalls == 1 }
+        XCTAssertTrue(cancelled, "超时后取消卡住的那次请求")
+    }
 }
