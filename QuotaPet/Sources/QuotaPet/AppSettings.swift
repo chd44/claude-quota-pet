@@ -78,10 +78,24 @@ final class AppSettings: ObservableObject {
     @Published var checkForUpdates: Bool {
         didSet { defaults.set(checkForUpdates, forKey: Keys.checkForUpdates) }
     }
-    /// 上一次试着检查新版本的时间（成功失败都记，失败了也等一天再查）
+    /// 上一次检查新版本有结果的时间（查到、被限流、或明天多半还一样的失败），满一天再查；
+    /// 没联网、没拿到 GitHub 答复的失败不记这里（见 updateRetryAt）
     var updateLastAttempt: Date? {
         get { defaults.object(forKey: Keys.updateLastAttempt) as? Date }
         set { defaults.set(newValue, forKey: Keys.updateLastAttempt) }
+    }
+    /// 没拿到 GitHub 答复（超时、DNS、连不上等）后，下一次自动重试最早的时间
+    var updateRetryAt: Date? {
+        get { defaults.object(forKey: Keys.updateRetryAt) as? Date }
+        set { defaults.set(newValue, forKey: Keys.updateRetryAt) }
+    }
+    /// 这一轮已经连续没拿到 GitHub 答复的次数；用完退避次数就等明天
+    var updateTransientFailures: Int {
+        get { defaults.integer(forKey: Keys.updateTransientFailures) }
+        set {
+            if newValue == 0 { defaults.removeObject(forKey: Keys.updateTransientFailures) }
+            else { defaults.set(newValue, forKey: Keys.updateTransientFailures) }
+        }
     }
     /// 上次检查新版本被 GitHub 限流时，可以手动重查的时间；重启后接着显示限流提示。查成功就清掉
     var updateRateLimitedUntil: Date? {
@@ -318,6 +332,8 @@ final class AppSettings: ObservableObject {
         static let checkForUpdates = "checkForUpdates"
         static let updateLastAttempt = "updateLastAttempt"
         static let updateRateLimitedUntil = "updateRateLimitedUntil"
+        static let updateRetryAt = "updateRetryAt"
+        static let updateTransientFailures = "updateTransientFailures"
         static let followStarts = "followStarts"
         static let ownClaudeQuery = "lastOwnClaudeQuery"
         static let codexRejected = "codexRejectedRecords"

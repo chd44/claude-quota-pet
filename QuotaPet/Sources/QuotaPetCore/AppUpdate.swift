@@ -53,19 +53,30 @@ public struct UpdateOffer: Equatable, Sendable {
     }
 }
 
-/// 检查新版本：每天问一次 GitHub 上 QuotaPet 仓库的最新正式版。
-/// 只发这一个 GET 请求，不带任何本机信息；仓库和主机写死在这里，不能用设置或参数改到别处
+/// 检查新版本：每天问一次 GitHub 上 QuotaPet 仓库的最新正式版（没拿到 GitHub 答复时有限次退避重试）。
+/// 只发两段式的这两个请求，不带任何本机信息；仓库和主机写死在这里，不能用设置或参数改到别处
 public enum AppUpdate {
     public static let repository = "chd44/claude-quota-pet"
     public static let latestReleaseURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     public static let releasesPage = URL(string: "https://github.com/\(repository)/releases/latest")!
     public static let checkInterval: TimeInterval = 86400
+    /// 定时器多久看一眼到没到时间（只比本机时间，不联网）；要比最短的重试间隔短，退避才生效
+    public static let tickInterval: TimeInterval = 15 * 60
+    /// 没拿到 GitHub 答复（超时、DNS、连不上、TLS、连接中断、5xx）后的重试间隔：依次 15 分钟、30 分钟、1 小时、2 小时；
+    /// 再失败就算这天查过了，明天再查。所以一个 24 小时窗口里最多自动检查 1 + 4 轮（每轮两段式，一到两个请求）
+    public static let transientBackoff: [TimeInterval] = [15 * 60, 30 * 60, 3600, 2 * 3600]
 
-    /// 上次试过（成功失败都算）满一天才再查；上次的时间在未来（改过系统时钟）也重新查
+    /// 上次有结果（查到、被限流、或明天多半还一样的失败）满一天才再查；上次的时间在未来（改过系统时钟）也重新查
     public static func shouldCheck(lastAttempt: Date?, now: Date) -> Bool {
         guard let lastAttempt else { return true }
         let elapsed = now.timeIntervalSince(lastAttempt)
         return elapsed >= checkInterval || elapsed < -300
+    }
+
+    /// 暂时性失败后的重试时间到没到；记下的时间比最长退避还远（改过系统时钟）就不当真
+    public static func retryDue(retryAt: Date?, now: Date) -> Bool {
+        guard let retryAt else { return true }
+        return now >= retryAt || retryAt.timeIntervalSince(now) > (transientBackoff.last ?? 0) + 300
     }
 
     public enum Result: Equatable, Sendable {
@@ -73,12 +84,41 @@ public enum AppUpdate {
         case available(UpdateOffer)
     }
 
-    /// 一次查询的结果：查到了、被 GitHub 限流（附可以再查的时间）、本机无网络（不锁 24 小时）、或别的失败（不提示，明天再查）
+    /// 一次查询的结果：
+    /// - checked：查到了（占当天窗口）
+    /// - rateLimited：GitHub 答复说限流了，附可以再查的时间（占当天窗口）
+    /// - offline：本机没有可用网络，请求根本没发出去（不占窗口、不计重试次数，下一跳再查）
+    /// - transient：发出去了但没拿到 GitHub 的有效答复（超时、DNS、连不上、TLS、连接中断、5xx）。不占窗口，按退避有限次重试；
+    ///   附带的 offer 是跳转已确认的新版本（缺安装包信息，只能去发布页），先把按钮显示出来，重试时再补安装包信息
+    /// - failed：GitHub 答复了但明天多半还一样（404、非限流 403、读不懂的回复、被拦的跳转）：不提示，占当天窗口
     public enum Outcome: Equatable, Sendable {
         case checked(Result)
         case rateLimited(until: Date)
         case offline
+        case transient(UpdateOffer?)
         case failed
+    }
+
+    /// 网络层错误归类（URLError 的 code）：本机没网、暂时连不上、还是别的
+    public enum TransportFailure: Equatable, Sendable {
+        case offline
+        case transient
+        case other
+    }
+
+    public static func classifyTransport(urlErrorCode code: Int) -> TransportFailure {
+        switch URLError.Code(rawValue: code) {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+            return .offline
+        case .timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
+             .secureConnectionFailed, .cannotLoadFromNetwork, .resourceUnavailable,
+             .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot, .clientCertificateRequired:
+            // 证书类错误多半是公共 Wi-Fi 的登录页或代理在中间拦截，换个网络就好，也按暂时性处理（有重试上限）
+            return .transient
+        default:
+            return .other
+        }
     }
 
     /// 两段式检查的第一步：看 github.com/<repo>/releases/latest 的 302 跳转目标，不消耗 api.github.com 匿名额度
@@ -120,11 +160,13 @@ public enum AppUpdate {
 
     /// 按 HTTP 状态和回复头分类。429、403 且回复头明确说额度用完（x-ratelimit-remaining 为 0）
     /// 或要求稍后再试（retry-after），或 GitHub JSON 回复体写明 rate limit（次级限流）时算限流；
+    /// 5xx 和 408 是 GitHub 那边暂时出问题，算暂时性失败（有限次重试）；
     /// 其他失败照旧不提示。header 按小写名字查；带服务端 Date 头时用服务端时间差抵消本机时钟偏差
     public static func classify(status: Int, header: (String) -> String?, body: Data?, current: String, now: Date) -> Outcome {
         if status == 200, let body, body.count < 2_000_000, let result = parse(body, current: current) {
             return .checked(result)
         }
+        if status == 408 || (500...599).contains(status) { return .transient(nil) }
         guard status == 403 || status == 429 else { return .failed }
         let referenceNow = header("date").flatMap(parseHTTPDate) ?? now
         let remaining = header("x-ratelimit-remaining")?.trimmingCharacters(in: .whitespaces)
@@ -303,22 +345,45 @@ public struct AppUpdateMachine: Equatable, Sendable {
     public private(set) var status: UpdateStatus = .none
     public private(set) var lastAttempt: Date?
     public private(set) var rateLimitedUntil: Date?
+    /// 暂时性失败后，下一次自动重试最早的时间；和失败次数一起存在本机设置里，重启（含桌面联动反复带起）后照样生效
+    public private(set) var retryAt: Date?
+    /// 这个 24 小时窗口里已经连续暂时性失败的次数；超过退避表长度就算这天查过了
+    public private(set) var transientFailures = 0
     public private(set) var checking = false
     public private(set) var generation = 0
     private var manualInFlight = false
 
-    public init(lastAttempt: Date? = nil, rateLimitedUntil: Date? = nil) {
+    public init(lastAttempt: Date? = nil, rateLimitedUntil: Date? = nil, retryAt: Date? = nil, transientFailures: Int = 0) {
         self.lastAttempt = lastAttempt
         self.rateLimitedUntil = rateLimitedUntil
+        // 设置里读出来的次数不合理（负数、超出退避表）就当没有，按最保守的「从头退避」处理不会多发请求
+        if (1...AppUpdate.transientBackoff.count).contains(transientFailures), retryAt != nil {
+            self.retryAt = retryAt
+            self.transientFailures = transientFailures
+        }
     }
 
-    /// 启动或重新打开检查开关时：先清掉过期 / 异常的限流记录；已到自动检查周期就直接静默查询，
+    /// 自动检查（启动、定时、重新打开开关）能不能现在发请求：满一天，且不在暂时性失败的退避期里
+    private mutating func autoCheckDue(now: Date) -> Bool {
+        guard AppUpdate.shouldCheck(lastAttempt: lastAttempt, now: now) else { return false }
+        // 退避记录已经是一天前的（比如退避期间退出了 App，几天后才打开）：重新从头算次数
+        if let retryAt, now.timeIntervalSince(retryAt) >= AppUpdate.checkInterval { clearRetry() }
+        // 退避时间已到，或记下的时间远在未来（改过时钟，不当真）；失败次数保留，上限照算
+        return AppUpdate.retryDue(retryAt: retryAt, now: now)
+    }
+
+    private mutating func clearRetry() {
+        retryAt = nil
+        transientFailures = 0
+    }
+
+    /// 启动或重新打开检查开关时：先清掉过期 / 异常的限流记录；已到自动检查周期（且不在退避期）就直接静默查询，
     /// 否则在还没有其他状态时恢复限流提示（不盖掉已查到的新版本）
     public mutating func start(enabled: Bool, now: Date) -> Int? {
         let validLimit = AppUpdate.restoredRateLimit(rateLimitedUntil, now: now)
         if validLimit == nil { rateLimitedUntil = nil }
         guard enabled, !status.busy else { return nil }
-        if !checking, AppUpdate.shouldCheck(lastAttempt: lastAttempt, now: now) {
+        if !checking, autoCheckDue(now: now) {
             return beginFetch(manual: false)
         }
         if status == .none, let until = validLimit {
@@ -344,8 +409,7 @@ public struct AppUpdateMachine: Equatable, Sendable {
     public mutating func timerTick(enabled: Bool, now: Date) -> Int? {
         let validLimit = AppUpdate.restoredRateLimit(rateLimitedUntil, now: now)
         if validLimit == nil { rateLimitedUntil = nil }
-        guard enabled, !checking, !status.busy,
-              AppUpdate.shouldCheck(lastAttempt: lastAttempt, now: now) else { return nil }
+        guard enabled, !checking, !status.busy, autoCheckDue(now: now) else { return nil }
         return beginFetch(manual: false)
     }
 
@@ -365,22 +429,41 @@ public struct AppUpdateMachine: Equatable, Sendable {
         case .checked(let result):
             lastAttempt = now
             rateLimitedUntil = nil
+            clearRetry()
             if case .available(let offer) = result { status = .available(offer) } else { status = .none }
         case .rateLimited(let until):
             lastAttempt = now
+            clearRetry()
             if status.offer == nil {
                 rateLimitedUntil = until
                 status = .rateLimited(until: until)
             }
         case .failed:
             lastAttempt = now
+            clearRetry()
             if wasManual {
                 status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
             }
         case .offline:
-            // 本机无网（如登录自启时 Wi-Fi 尚未就绪）：不消耗 24 小时自动检查窗口
+            // 本机无网（如登录自启时 Wi-Fi 尚未就绪）：请求没发出去，不消耗 24 小时自动检查窗口，也不计重试次数
             if wasManual {
                 status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
+            }
+        case .transient(let offer):
+            // 跳转已确认有新版、只是 API 没答复：先把按钮显示出来（去发布页），重试时再补安装包信息
+            if let offer, status.offer == nil {
+                status = .available(offer)
+            } else if wasManual, status.offer == nil {
+                status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
+            }
+            // 手动重查不动自动重试的记账；自动检查按退避重试，用完次数就算这天查过了
+            guard !wasManual else { return }
+            transientFailures += 1
+            if transientFailures > AppUpdate.transientBackoff.count {
+                lastAttempt = now
+                clearRetry()
+            } else {
+                retryAt = now.addingTimeInterval(AppUpdate.transientBackoff[transientFailures - 1])
             }
         }
     }

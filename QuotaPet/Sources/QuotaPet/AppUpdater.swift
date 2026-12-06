@@ -4,8 +4,10 @@ import Foundation
 import QuotaPetCore
 
 /// 检查和安装新版本。
-/// - 两段式检查（每天最多一次）：先对 github.com/<repo>/releases/latest 发不跟随跳转的 HEAD 探测最新版本号（不耗 api.github.com 匿名额度）；
+/// - 两段式检查（每天一次有结果的查询）：先对 github.com/<repo>/releases/latest 发不跟随跳转的 HEAD 探测最新版本号（不耗 api.github.com 匿名额度）；
 ///   只有发现更新版本（或跳转未决）时才请求 api.github.com 取 SHA-256 与大小；跳转已确认新版但 API 被限流时直接降级为发布页手动下载
+/// - 没拿到 GitHub 答复（超时、DNS、连不上、TLS、连接中断、5xx）不算查过：按 15 分钟、30 分钟、1 小时、2 小时退避重试，
+///   用完就等明天；退避状态存在本机设置里，重启后照样生效
 /// - 不带本机信息、不存 cookie；用户点了更新才下载；下载完核对大小和 GitHub 给的 SHA-256，解开后再核对 App 标识、版本号和签名
 /// - 任何一步不对就不替换，改为打开发布页；替换由一个小脚本在本程序退出后完成，失败就还原旧版
 @MainActor
@@ -39,7 +41,9 @@ final class AppUpdater {
         self.fetcher = fetchLatest
         self.openURL = openURL
         self.machine = AppUpdateMachine(lastAttempt: settings.updateLastAttempt,
-                                        rateLimitedUntil: settings.updateRateLimitedUntil)
+                                        rateLimitedUntil: settings.updateRateLimitedUntil,
+                                        retryAt: settings.updateRetryAt,
+                                        transientFailures: settings.updateTransientFailures)
     }
 
     func stop() {
@@ -73,9 +77,10 @@ final class AppUpdater {
         let gen = machine.start(enabled: settings.checkForUpdates, now: clock())
         syncFromMachine()
         if let gen { launchFetch(generation: gen) }
-        // 每小时看一眼到没到一天；自动请求一天最多一次（限流到期后的重查只由用户点击触发）
+        // 每 15 分钟看一眼到没到时间（只比本机时间，不联网）：满一天才查；没拿到答复时按退避有限次重试
+        //（限流到期后的重查只由用户点击触发）
         timer?.invalidate()
-        let timer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: AppUpdate.tickInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.check() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -139,6 +144,12 @@ final class AppUpdater {
         if settings.updateRateLimitedUntil != machine.rateLimitedUntil {
             settings.updateRateLimitedUntil = machine.rateLimitedUntil
         }
+        if settings.updateRetryAt != machine.retryAt {
+            settings.updateRetryAt = machine.retryAt
+        }
+        if settings.updateTransientFailures != machine.transientFailures {
+            settings.updateTransientFailures = machine.transientFailures
+        }
         set(machine.status)
     }
 
@@ -160,28 +171,33 @@ final class AppUpdater {
                 break
             }
         } catch {
-            if isOfflineError(error) { return .offline }
-            // 跳转探测非断网失败时，回退到官方 API
+            if transportFailure(error) == .offline { return .offline }
+            // 跳转探测超时等其他失败时，回退到官方 API
         }
 
+        let manualOffer = redirectOffer.map { UpdateOffer(version: $0.version, pageURL: $0.pageURL, download: nil) }
         do {
             let response = try await fetchAPI(AppUpdate.latestReleaseURL, current)
             let outcome = AppUpdate.classify(status: response.status, header: { response.headers[$0] },
                                              body: response.body, current: current, now: now)
-            if let fallback = redirectOffer {
+            if let manualOffer {
                 switch outcome {
                 case .checked: return outcome
-                case .rateLimited, .failed, .offline:
-                    // 跳转已确认存在新版本：API 被限流或失败时直接降级为发布页手动下载，不再卡在限流条
-                    return .checked(.available(UpdateOffer(version: fallback.version, pageURL: fallback.pageURL, download: nil)))
+                case .rateLimited, .failed:
+                    // 跳转已确认存在新版本，API 给了答复但用不上（限流、读不懂）：直接降级为发布页手动下载，不再卡在限流条
+                    return .checked(.available(manualOffer))
+                case .offline, .transient:
+                    // API 没答复：先显示新版（发布页），这次不算查过，重试时补安装包信息
+                    return .transient(manualOffer)
                 }
             }
             return outcome
         } catch {
-            if let fallback = redirectOffer {
-                return .checked(.available(UpdateOffer(version: fallback.version, pageURL: fallback.pageURL, download: nil)))
+            switch transportFailure(error) {
+            case .offline: return manualOffer.map { .transient($0) } ?? .offline
+            case .transient: return .transient(manualOffer)
+            case .other: return manualOffer.map { .checked(.available($0)) } ?? .failed
             }
-            return isOfflineError(error) ? .offline : .failed
         }
     }
 
@@ -213,14 +229,10 @@ final class AppUpdater {
         return (http.statusCode, headers, data)
     }
 
-    private nonisolated static func isOfflineError(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
-            return true
-        default:
-            return false
-        }
+    /// 没网、暂时连不上（超时、DNS、连不上、TLS、连接中断）还是别的错误；非 URLError 一律算别的
+    private nonisolated static func transportFailure(_ error: Error) -> AppUpdate.TransportFailure {
+        guard let urlError = error as? URLError else { return .other }
+        return AppUpdate.classifyTransport(urlErrorCode: urlError.code.rawValue)
     }
 
     /// 不存 cookie、不用缓存、不带凭据，同时限制总资源超时（防止慢速连接永久卡住）

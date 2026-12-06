@@ -146,6 +146,136 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
+    /// 2026-12-06 14:36 的真实故障：DNS 卡住，跳转探测和 API 都超时
+    func testTwoStageFetchReportsTransientWhenBothStagesTimeOut() async {
+        let apiCalls = CallCounter()
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in throw URLError(.timedOut) },
+            fetchAPI: { _, _ in
+                await apiCalls.increment()
+                throw URLError(.timedOut)
+            }
+        )
+        XCTAssertEqual(outcome, .transient(nil))
+        let count = await apiCalls.count
+        XCTAssertEqual(count, 1, "探测超时后仍回退问一次 API")
+    }
+
+    func testTwoStageFetchUsesAPIWhenOnlyRedirectTimesOut() async {
+        let repo = AppUpdate.repository
+        let json: [String: Any] = [
+            "tag_name": "v0.4.12", "html_url": "https://github.com/\(repo)/releases/tag/v0.4.12",
+            "draft": false, "prerelease": false, "assets": [],
+        ]
+        let body = try! JSONSerialization.data(withJSONObject: json)
+        let outcome = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in throw URLError(.cannotFindHost) },
+            fetchAPI: { _, _ in (200, [:], body) }
+        )
+        XCTAssertEqual(outcome, .checked(.upToDate))
+    }
+
+    func testTwoStageFetchShowsManualOfferButStaysTransientWhenAPIUnreachable() async {
+        let pageURL = URL(string: "https://github.com/\(AppUpdate.repository)/releases/tag/v0.4.13")!
+        let manual = UpdateOffer(version: "0.4.13", pageURL: pageURL, download: nil)
+        for failure in [URLError(.timedOut), URLError(.networkConnectionLost), URLError(.notConnectedToInternet)] {
+            let outcome = await AppUpdater.fetchLatest(
+                current: "0.4.12",
+                now: Date(timeIntervalSince1970: 1_800_000_000),
+                probeRedirect: { _, _ in (302, pageURL.absoluteString) },
+                fetchAPI: { _, _ in throw failure }
+            )
+            XCTAssertEqual(outcome, .transient(manual), "跳转已确认新版、API 没答复（\(failure.code)）：先给发布页按钮，但不算查过")
+        }
+        let outcome503 = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in (302, pageURL.absoluteString) },
+            fetchAPI: { _, _ in (503, [:], Data("<html>".utf8)) }
+        )
+        XCTAssertEqual(outcome503, .transient(manual))
+    }
+
+    func testTwoStageFetchTreatsServerErrorAsTransientAndOtherErrorsAsFailed() async {
+        let outcome503 = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in (503, nil) },
+            fetchAPI: { _, _ in (503, [:], Data()) }
+        )
+        XCTAssertEqual(outcome503, .transient(nil))
+        let outcome404 = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in (404, nil) },
+            fetchAPI: { _, _ in (404, [:], Data()) }
+        )
+        XCTAssertEqual(outcome404, .failed)
+        let outcomeBadResponse = await AppUpdater.fetchLatest(
+            current: "0.4.12",
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            probeRedirect: { _, _ in throw URLError(.badServerResponse) },
+            fetchAPI: { _, _ in throw URLError(.badServerResponse) }
+        )
+        XCTAssertEqual(outcomeBadResponse, .failed)
+    }
+
+    func testTransientFailureBacksOffPersistsAcrossRestartAndRetries() async {
+        let defaults = TransientDefaults()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var currentNow = start
+        let pending = PendingUpdateFetch()
+
+        let settings1 = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let updater1 = AppUpdater(settings: settings1, state: OfficialPanelState(), currentVersion: { "0.4.12" },
+                                  now: { currentNow }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in })
+        updater1.start()
+        let began = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(began)
+        await pending.finish(.transient(nil))
+        let recorded = await waitFor { settings1.updateRetryAt != nil }
+        XCTAssertTrue(recorded)
+        XCTAssertNil(settings1.updateLastAttempt, "没拿到 GitHub 答复不应占掉当天窗口")
+        XCTAssertEqual(settings1.updateRetryAt, start.addingTimeInterval(AppUpdate.transientBackoff[0]))
+        XCTAssertEqual(settings1.updateTransientFailures, 1)
+
+        currentNow = start.addingTimeInterval(5 * 60)
+        updater1.check()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsInBackoff = await pending.calls
+        XCTAssertEqual(callsInBackoff, 1, "退避期内定时器不发请求")
+        updater1.stop()
+
+        // 退避期内重启（桌面联动带起）：不发请求
+        let settings2 = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state2 = OfficialPanelState()
+        let updater2 = AppUpdater(settings: settings2, state: state2, currentVersion: { "0.4.12" },
+                                  now: { currentNow }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in })
+        updater2.start()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsAfterRestart = await pending.calls
+        XCTAssertEqual(callsAfterRestart, 1, "重启后退避照样生效")
+
+        // 退避到期：重试成功，按钮出来，退避记录清掉
+        currentNow = start.addingTimeInterval(AppUpdate.transientBackoff[0])
+        updater2.check()
+        let retried = await waitFor { await pending.calls == 2 }
+        XCTAssertTrue(retried)
+        let offer = UpdateOffer(version: "0.4.13", pageURL: AppUpdate.releasesPage, download: nil)
+        await pending.finish(.checked(.available(offer)))
+        let shown = await waitFor { state2.update == .available(offer) }
+        XCTAssertTrue(shown)
+        XCTAssertNil(settings2.updateRetryAt)
+        XCTAssertEqual(settings2.updateTransientFailures, 0)
+        XCTAssertEqual(settings2.updateLastAttempt, currentNow)
+        updater2.stop()
+        await pending.finishAll()
+    }
+
     func testTwoStageFetchFallsBackToAPIWhenRedirectInconclusive() async {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let reset = String(Int(now.timeIntervalSince1970) + 1800)

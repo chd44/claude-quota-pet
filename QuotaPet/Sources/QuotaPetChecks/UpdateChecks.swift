@@ -87,8 +87,21 @@ func checkAppUpdate() {
     check(classify(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": resetIn40]) == .rateLimited(until: now.addingTimeInterval(40 * 60)),
           "403 且匿名额度用完：限流，按 GitHub 给的恢复时间重查")
     check(classify(429, ["retry-after": "120"]) == .rateLimited(until: now.addingTimeInterval(120)), "429 带 retry-after：按它给的秒数")
-    check(classify(403, [:]) == .failed && classify(403, ["x-ratelimit-remaining": "12"]) == .failed && classify(500, ["retry-after": "60"]) == .failed,
-          "回复头没说限流的 403、服务器错误：不当作限流")
+    check(classify(403, [:]) == .failed && classify(403, ["x-ratelimit-remaining": "12"]) == .failed && classify(404, [:]) == .failed,
+          "回复头没说限流的 403、404：不当作限流，静默算这天查过")
+    check(classify(500, ["retry-after": "60"]) == .transient(nil) && classify(503, [:]) == .transient(nil)
+          && classify(502, [:], body: Data("<html>".utf8)) == .transient(nil) && classify(408, [:]) == .transient(nil),
+          "GitHub 5xx / 408：算没拿到有效答复（暂时性失败，有限次重试），不当作限流")
+
+    // 网络层错误归类：没网 / 暂时连不上 / 别的
+    func transport(_ code: URLError.Code) -> AppUpdate.TransportFailure { AppUpdate.classifyTransport(urlErrorCode: code.rawValue) }
+    check([URLError.Code.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive].allSatisfy { transport($0) == .offline },
+          "本机没有可用网络：offline（请求没发出去，不计重试次数）")
+    check([URLError.Code.timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
+           .secureConnectionFailed, .serverCertificateUntrusted].allSatisfy { transport($0) == .transient },
+          "超时、DNS、连不上、连接中断、TLS / 证书被拦：暂时性失败（2026-12-06 的一次故障就是 DNS 卡住后超时）")
+    check([URLError.Code.cancelled, .badURL, .unsupportedURL, .badServerResponse, .userAuthenticationRequired].allSatisfy { transport($0) == .other },
+          "取消、地址不对、回复不是 HTTP 等：不算暂时性")
     check(classify(403, ["x-ratelimit-remaining": "0"]) == .rateLimited(until: now.addingTimeInterval(AppUpdate.rateLimitFallback)),
           "没给恢复时间：按 1 小时")
     check(classify(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Int(now.timeIntervalSince1970) - 600)])
@@ -257,6 +270,101 @@ func checkAppUpdate() {
         check(!offWhileBusy.cancel && installing.status == .downloading(sample), "下载中关闭检查开关不打断当前安装")
         if let gPre { installing.finishFetch(generation: gPre, outcome: .checked(.upToDate), enabled: true, now: now.addingTimeInterval(2)) }
         check(installing.status == .downloading(sample), "被下载作废的旧检查结果不会覆盖下载状态")
+    }
+
+    // 暂时性失败（没拿到 GitHub 答复）：不占当天窗口，按 15 分钟、30 分钟、1 小时、2 小时退避，用完才等明天
+    do {
+        let backoff = AppUpdate.transientBackoff
+        check(backoff == [900, 1800, 3600, 7200] && AppUpdate.tickInterval <= backoff[0],
+              "退避表 15m/30m/1h/2h，定时器一跳不长于最短退避，退避才生效")
+
+        var m = AppUpdateMachine(lastAttempt: now.addingTimeInterval(-90000))
+        var t = now
+        let g0 = m.timerTick(enabled: true, now: t)
+        if let g0 { m.finishFetch(generation: g0, outcome: .transient(nil), enabled: true, now: t) }
+        check(g0 != nil && m.lastAttempt == now.addingTimeInterval(-90000) && m.transientFailures == 1
+              && m.retryAt == t.addingTimeInterval(backoff[0]) && m.status == .none,
+              "自动检查超时：不写 lastAttempt、不提示，15 分钟后重试")
+        check(m.timerTick(enabled: true, now: t.addingTimeInterval(backoff[0] - 1)) == nil
+              && m.start(enabled: true, now: t.addingTimeInterval(60)) == nil
+              && m.settingChanged(enabled: true, now: t.addingTimeInterval(60)).fetch == nil,
+              "退避期内定时器、重启、重新打开开关都不发请求")
+
+        // 连续失败走完整张退避表，第 5 次失败才算这天查过
+        for (index, wait) in backoff.enumerated() {
+            t = t.addingTimeInterval(wait)
+            let g = m.timerTick(enabled: true, now: t)
+            if let g { m.finishFetch(generation: g, outcome: .transient(nil), enabled: true, now: t) }
+            if index < backoff.count - 1 {
+                check(g != nil && m.transientFailures == index + 2 && m.retryAt == t.addingTimeInterval(backoff[index + 1]),
+                      "第 \(index + 2) 次暂时性失败：按退避表再等 \(Int(backoff[index + 1] / 60)) 分钟")
+            } else {
+                check(g != nil && m.lastAttempt == t && m.retryAt == nil && m.transientFailures == 0,
+                      "退避次数用完：记下 lastAttempt，等明天，不会无限重试")
+            }
+        }
+        check(m.timerTick(enabled: true, now: t.addingTimeInterval(3 * 3600)) == nil, "用完次数后当天不再自动请求")
+
+        // 重试成功：清掉退避记录
+        var ok = AppUpdateMachine(lastAttempt: nil)
+        let gA = ok.start(enabled: true, now: now)
+        if let gA { ok.finishFetch(generation: gA, outcome: .transient(nil), enabled: true, now: now) }
+        let gB = ok.timerTick(enabled: true, now: now.addingTimeInterval(backoff[0]))
+        if let gB { ok.finishFetch(generation: gB, outcome: .checked(.available(sample)), enabled: true, now: now.addingTimeInterval(backoff[0])) }
+        check(gB != nil && ok.status == .available(sample) && ok.retryAt == nil && ok.transientFailures == 0
+              && ok.lastAttempt == now.addingTimeInterval(backoff[0]),
+              "退避后重试查到新版：显示按钮并清掉退避记录")
+
+        // 重启后退避照样生效（桌面联动会反复带起主程序）
+        var restored = AppUpdateMachine(lastAttempt: nil, retryAt: now.addingTimeInterval(1800), transientFailures: 2)
+        check(restored.start(enabled: true, now: now) == nil && restored.transientFailures == 2,
+              "重启后仍在退避期：不发请求，失败次数接着算")
+        let gR = restored.start(enabled: true, now: now.addingTimeInterval(1800))
+        if let gR { restored.finishFetch(generation: gR, outcome: .transient(nil), enabled: true, now: now.addingTimeInterval(1800)) }
+        check(gR != nil && restored.transientFailures == 3 && restored.retryAt == now.addingTimeInterval(1800 + backoff[2]),
+              "重启后退避到期：重试，失败次数从存下的接着加")
+
+        // 不合理的存档、改过时钟、过期很久的退避记录
+        let bogus = AppUpdateMachine(lastAttempt: nil, retryAt: now, transientFailures: 99)
+        let noDate = AppUpdateMachine(lastAttempt: nil, retryAt: nil, transientFailures: 2)
+        check(bogus.retryAt == nil && bogus.transientFailures == 0 && noDate.transientFailures == 0,
+              "存下的失败次数超出退避表或缺重试时间：当没有")
+        var future = AppUpdateMachine(lastAttempt: nil, retryAt: now.addingTimeInterval(30 * 86400), transientFailures: 1)
+        check(future.start(enabled: true, now: now) != nil && future.transientFailures == 1,
+              "重试时间远在未来（改过时钟）：不当真，可以查，失败次数保留")
+        var stale = AppUpdateMachine(lastAttempt: nil, retryAt: now.addingTimeInterval(-2 * 86400), transientFailures: 4)
+        let gS = stale.start(enabled: true, now: now)
+        check(gS != nil && stale.transientFailures == 0 && stale.retryAt == nil,
+              "退避记录已过去一天以上（中途退出、几天后才开）：从头计数")
+
+        // 跳转确认有新版、API 没答复：先显示按钮（去发布页），不占窗口，重试时补安装包信息
+        var partial = AppUpdateMachine(lastAttempt: nil)
+        let gP = partial.start(enabled: true, now: now)
+        if let gP { partial.finishFetch(generation: gP, outcome: .transient(sample), enabled: true, now: now) }
+        check(partial.status == .available(sample) && partial.lastAttempt == nil && partial.transientFailures == 1,
+              "跳转已确认新版、API 超时：按钮先出来，但这次不算查过")
+        let full = UpdateOffer(version: "0.4.5", pageURL: AppUpdate.releasesPage,
+                               download: .init(url: URL(string: "https://github.com/\(repo)/releases/download/v0.4.5/QuotaPet-0.4.5.zip")!,
+                                               sha256: String(repeating: "ab", count: 32), size: 10))
+        let gP2 = partial.timerTick(enabled: true, now: now.addingTimeInterval(backoff[0]))
+        if let gP2 { partial.finishFetch(generation: gP2, outcome: .checked(.available(full)), enabled: true, now: now.addingTimeInterval(backoff[0])) }
+        check(partial.status == .available(full) && partial.retryAt == nil, "重试拿到 API 答复：换成带安装包的版本，可自动安装")
+
+        // 手动重查遇暂时性失败：如实提示、不动自动重试记账
+        var manual = AppUpdateMachine(lastAttempt: now, rateLimitedUntil: now.addingTimeInterval(60), retryAt: nil, transientFailures: 0)
+        _ = manual.start(enabled: true, now: now.addingTimeInterval(10))
+        let gM = manual.recheck(enabled: true, now: now.addingTimeInterval(61))
+        if let gM { manual.finishFetch(generation: gM, outcome: .transient(nil), enabled: true, now: now.addingTimeInterval(62)) }
+        check(manual.status == .recheckFailed(until: now.addingTimeInterval(62 + AppUpdate.rateLimitMinimum))
+              && manual.transientFailures == 0 && manual.retryAt == nil && manual.lastAttempt == now,
+              "手动重查超时：显示可再试的失败提示，不改自动检查的窗口和退避")
+
+        // 没网：不计次数，下一跳就能再查
+        var off = AppUpdateMachine(lastAttempt: nil)
+        let gO = off.start(enabled: true, now: now)
+        if let gO { off.finishFetch(generation: gO, outcome: .offline, enabled: true, now: now) }
+        check(off.transientFailures == 0 && off.retryAt == nil && off.timerTick(enabled: true, now: now.addingTimeInterval(AppUpdate.tickInterval)) != nil,
+              "本机没网：请求没发出去，不计重试次数，下一跳再查")
     }
 }
 
