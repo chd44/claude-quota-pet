@@ -1,6 +1,8 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
+import Network
 import QuotaPetCore
 
 /// 检查和安装新版本。
@@ -8,6 +10,8 @@ import QuotaPetCore
 ///   只有发现更新版本（或跳转未决）时才请求 api.github.com 取 SHA-256 与大小；跳转已确认新版但 API 被限流时直接降级为发布页手动下载
 /// - 没拿到 GitHub 答复（超时、DNS、连不上、TLS、连接中断、5xx）不算查过：按 15 分钟、30 分钟、1 小时、2 小时退避重试，
 ///   用完就等明天；退避状态存在本机设置里，重启后照样生效
+/// - 电脑唤醒 1 分钟后、网络从断开变成连上 15 秒后各补看一次到没到时间（睡眠会把定时器往后推，电脑也不是时刻联网），
+///   补查同样受当天窗口和退避限制
 /// - 不带本机信息、不存 cookie；用户点了更新才下载；下载完核对大小和 GitHub 给的 SHA-256，解开后再核对 App 标识、版本号和签名
 /// - 任何一步不对就不替换，改为打开发布页；替换由一个小脚本在本程序退出后完成，失败就还原旧版
 @MainActor
@@ -21,6 +25,15 @@ final class AppUpdater {
     private var machine: AppUpdateMachine
     private var timer: Timer?
     private var fetchTask: Task<Void, Never>?
+    private let wakeCenter: NotificationCenter
+    private let wakeDelay: TimeInterval
+    private let networkDelay: TimeInterval
+    private let observesNetwork: Bool
+    private var wakeObservations: Set<AnyCancellable> = []
+    private var pathMonitor: NWPathMonitor?
+    private var lastNetworkSatisfied: Bool?
+    /// 唤醒或网络恢复后等着补看的那一次（只保留最新一个）
+    private var pendingCheckTask: Task<Void, Never>?
     /// 状态变了（出现 / 消失更新按钮）：外面重建菜单
     var onChange: () -> Void = {}
     /// 为了更新而退出前：停掉正在跑的官方 CLI 查询（不走「退出」那条路，那条会暂停桌面自动带起）
@@ -33,8 +46,16 @@ final class AppUpdater {
          fetchLatest: @escaping @Sendable (String, Date) async -> AppUpdate.Outcome = { current, now in
              await AppUpdater.fetchLatest(current: current, now: now)
          },
-         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+         wakeCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         wakeDelay: TimeInterval = AppUpdate.wakeCheckDelay,
+         networkDelay: TimeInterval = AppUpdate.networkRecoveryCheckDelay,
+         observesNetwork: Bool = true) {
         self.settings = settings
+        self.wakeCenter = wakeCenter
+        self.wakeDelay = wakeDelay
+        self.networkDelay = networkDelay
+        self.observesNetwork = observesNetwork
         self.state = state
         self.currentVersionProvider = currentVersion
         self.clock = now
@@ -51,6 +72,10 @@ final class AppUpdater {
         timer = nil
         fetchTask?.cancel()
         fetchTask = nil
+        wakeObservations.removeAll()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        cancelPendingCheck()
     }
 
     /// 面板/菜单里的主动作：有新版时自动安装（无安装包或上次安装失败则打开发布页）；限流或重查失败时打开发布页
@@ -85,6 +110,59 @@ final class AppUpdater {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        observeWakeAndNetwork()
+    }
+
+    /// 睡眠期间定时器不走，醒来后可能要等很久才到下一跳；电脑也不是时刻联网。所以两个时机补看一次：
+    /// - 唤醒后等一会儿（让 Wi-Fi 连上）；这时还没网，请求发不出去算 offline，不计次数也不占窗口
+    /// - 网络从断开变成连上后等一会儿（让 DNS、公共 Wi-Fi 登录页之类就绪）；不管醒来多久才联网，连上就补查
+    /// 又睡过去或又断网就取消这次补查。check() 自己判断到没到时间、在不在退避期，所以触发多少次都不会多发请求
+    private func observeWakeAndNetwork() {
+        wakeObservations.removeAll()
+        wakeCenter.publisher(for: NSWorkspace.willSleepNotification).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.cancelPendingCheck() }
+        }.store(in: &wakeObservations)
+        wakeCenter.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.schedulePendingCheck(after: self?.wakeDelay ?? AppUpdate.wakeCheckDelay) }
+        }.store(in: &wakeObservations)
+
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastNetworkSatisfied = nil
+        guard observesNetwork else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in self?.networkChanged(satisfied: satisfied) }
+        }
+        monitor.start(queue: DispatchQueue(label: "QuotaPet.update-network-path", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    /// 网络状态变了：第一次回报只当基准；从断开变成连上才补查，断开时取消还没发的补查
+    func networkChanged(satisfied: Bool) {
+        let recovered = (lastNetworkSatisfied == false) && satisfied
+        lastNetworkSatisfied = satisfied
+        if !satisfied {
+            cancelPendingCheck()
+        } else if recovered {
+            schedulePendingCheck(after: networkDelay)
+        }
+    }
+
+    private func cancelPendingCheck() {
+        pendingCheckTask?.cancel()
+        pendingCheckTask = nil
+    }
+
+    private func schedulePendingCheck(after delay: TimeInterval) {
+        pendingCheckTask?.cancel()
+        pendingCheckTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingCheckTask = nil
+            self.check()
+        }
     }
 
     func settingChanged() {

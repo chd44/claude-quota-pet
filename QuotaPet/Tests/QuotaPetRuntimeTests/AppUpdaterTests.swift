@@ -276,6 +276,91 @@ final class AppUpdaterTests: XCTestCase {
         await pending.finishAll()
     }
 
+    func testWakeTriggersDelayedCheckOnlyWhenDueAndSleepCancelsIt() async {
+        let defaults = TransientDefaults()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var currentNow = start
+        let pending = PendingUpdateFetch()
+        let center = NotificationCenter()
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        settings.updateLastAttempt = start.addingTimeInterval(-(AppUpdate.checkInterval - 600))  // 再过 10 分钟才满一天
+        let updater = AppUpdater(settings: settings, state: OfficialPanelState(), currentVersion: { "0.4.12" },
+                                 now: { currentNow }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in },
+                                 wakeCenter: center, wakeDelay: 0.05, networkDelay: 0.05, observesNetwork: false)
+        updater.start()
+
+        // 没到一天时醒来：补看一眼，不发请求
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        var calls = await pending.calls
+        XCTAssertEqual(calls, 0, "没到检查时间，唤醒补查不发请求")
+
+        // 睡了一夜：醒来后马上又睡，这次补查取消
+        currentNow = start.addingTimeInterval(8 * 3600)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        calls = await pending.calls
+        XCTAssertEqual(calls, 0, "醒来后还没到补查时间又睡过去：取消补查")
+
+        // 真正醒来：等一会儿后补查
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        let checked = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(checked, "醒来时已过检查时间：延迟后补查一次")
+
+        // 连续多次唤醒不会叠加请求（检查中、或者查完当天不再查）
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        calls = await pending.calls
+        XCTAssertEqual(calls, 1)
+        updater.stop()
+        await pending.finishAll()
+    }
+
+    func testNetworkRecoveryTriggersCheckAndDisconnectCancelsIt() async {
+        let defaults = TransientDefaults()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let pending = PendingUpdateFetch()
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let updater = AppUpdater(settings: settings, state: OfficialPanelState(), currentVersion: { "0.4.12" },
+                                 now: { start }, fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in },
+                                 wakeCenter: NotificationCenter(), wakeDelay: 0.05, networkDelay: 0.05, observesNetwork: false)
+        // 启动时没网：请求发不出去，算 offline，不占窗口也不计次数
+        updater.start()
+        let first = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(first)
+        await pending.finish(.offline)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(settings.updateLastAttempt)
+        XCTAssertEqual(settings.updateTransientFailures, 0)
+
+        // 第一次回报只当基准；刚连上又断开：取消补查
+        updater.networkChanged(satisfied: false)
+        updater.networkChanged(satisfied: true)
+        updater.networkChanged(satisfied: false)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        var calls = await pending.calls
+        XCTAssertEqual(calls, 1, "连上后还没到补查时间又断开：不发请求")
+
+        // 真正连上：等一会儿后补查
+        updater.networkChanged(satisfied: true)
+        let rechecked = await waitFor { await pending.calls == 2 }
+        XCTAssertTrue(rechecked, "网络从断开变成连上：补查一次")
+        await pending.finish(.checked(.upToDate))
+        let recorded = await waitFor { settings.updateLastAttempt != nil }
+        XCTAssertTrue(recorded)
+
+        // 已经查过：之后再断网重连不再发请求
+        updater.networkChanged(satisfied: false)
+        updater.networkChanged(satisfied: true)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        calls = await pending.calls
+        XCTAssertEqual(calls, 2, "当天已有结果：网络恢复补查也不多发请求")
+        updater.stop()
+        await pending.finishAll()
+    }
+
     func testTwoStageFetchFallsBackToAPIWhenRedirectInconclusive() async {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let reset = String(Int(now.timeIntervalSince1970) + 1800)

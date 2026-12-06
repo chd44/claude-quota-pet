@@ -62,6 +62,10 @@ public enum AppUpdate {
     public static let checkInterval: TimeInterval = 86400
     /// 定时器多久看一眼到没到时间（只比本机时间，不联网）；要比最短的重试间隔短，退避才生效
     public static let tickInterval: TimeInterval = 15 * 60
+    /// 电脑唤醒后等多久补查一次（等 Wi-Fi 连上，免得刚醒没网白耗一次重试）；补查照样受当天窗口和退避限制
+    public static let wakeCheckDelay: TimeInterval = 60
+    /// 网络从断开变成连上后等多久补查一次（让 DNS、公共 Wi-Fi 登录页之类先就绪）；同样受当天窗口和退避限制
+    public static let networkRecoveryCheckDelay: TimeInterval = 15
     /// 没拿到 GitHub 答复（超时、DNS、连不上、TLS、连接中断、5xx）后的重试间隔：依次 15 分钟、30 分钟、1 小时、2 小时；
     /// 再失败就算这天查过了，明天再查。所以一个 24 小时窗口里最多自动检查 1 + 4 轮（每轮两段式，一到两个请求）
     public static let transientBackoff: [TimeInterval] = [15 * 60, 30 * 60, 3600, 2 * 3600]
