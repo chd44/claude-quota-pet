@@ -95,6 +95,24 @@ func checkClaudeCLIUsage() {
     check(jan.windows.first?.resetsAt.map { sydney.component(.year, from: $0) } == 2027, "年底看到 1 月的重置时间算到明年")
     let comma = ClaudeUsageParser.parse(lines: ["Current week", "5% used", "Resets Nov 22, 10am (Australia/Sydney)"], now: now)
     check(comma.windows.first?.resetsAt != nil, "「Nov 22, 10am」写法也认得")
+    // 新版 CLI：进度条里多一个 ┃ 标记，Resets 行后面接「 · 3h 19m of 5h」「 · day 6 of 7」
+    let paced = ClaudeUsageParser.parse(panel("""
+       Current session
+       ███████▌                         ┃                 15% used
+       Resets 4am (Australia/Sydney) · 3h 19m of 5h
+       Current week (all models)
+       ████████████                            ┃          24% used
+       Resets Nov 22 at 10am (Australia/Sydney) · day 6 of 7
+    """), now: now)
+    check(paced.windows.map(\.usedPercent) == [15, 24], "带进度标记的进度条照样读出百分比")
+    if paced.windows.count == 2, let session = paced.windows[0].resetsAt, let week = paced.windows[1].resetsAt {
+        check(sydney.component(.hour, from: session) == 4 && session > now, "Resets 行后面的「· 3h 19m of 5h」不影响 5 小时窗口的重置时间")
+        let parts = sydney.dateComponents([.month, .day, .hour], from: week)
+        check(parts.month == 11 && parts.day == 22 && parts.hour == 10, "Resets 行后面的「· day 6 of 7」不影响每周的重置时间")
+    } else { check(false, "带进度说明的 Resets 行也认得出重置时间") }
+    let withYear = ClaudeUsageParser.parse(lines: ["Current week (all models)", "41% used", "Resets Jan 2, 2027, 9am (Australia/Sydney) · day 4 of 7"], now: dec30)
+    check(withYear.windows.first?.resetsAt.map { sydney.dateComponents([.year, .month, .day, .hour], from: $0) }
+            == DateComponents(year: 2027, month: 1, day: 2, hour: 9), "跨年时面板写了年份「Jan 2, 2027, 9am」也认得")
     let badZone = ClaudeUsageParser.parse(lines: ["Current session", "5% used", "Resets 4am (Nowhere/Zone)"], now: now)
     check(badZone.status == .available && badZone.windows.first?.resetsAt == nil, "认不出的时区不编重置时间，但百分比照用")
     let far = ClaudeUsageParser.parse(lines: ["Current week", "5% used", "Resets Mar 3 at 10am (Australia/Sydney)"], now: now)

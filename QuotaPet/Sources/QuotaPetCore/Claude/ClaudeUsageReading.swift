@@ -149,19 +149,20 @@ public enum ClaudeUsageParser {
     private static let months = ["jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
                                  "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12]
 
-    /// 「4:20am (Australia/Sydney)」「Nov 22 at 10am (Australia/Sydney)」「Nov 22, 10am (…)」：按面板写的时区换算。
+    /// 「4:20am (Australia/Sydney)」「Nov 22 at 10am (Australia/Sydney)」「Nov 22, 10am (…)」「Jan 2, 2027, 9am (…)」：按面板写的时区换算。
+    /// 新版 CLI 会在时区后面接进度说明（如「 · day 3 of 7」「 · 2h of 5h」），认到时区为止，后面的不管。
     /// 只有钟点时取下一次；没有年份时取最近的将来。认不出、或不在合理范围（一周多一点以内）就是 nil
     static func resetDate(_ text: String, now: Date) -> Date? {
-        let pattern = "^(?:([A-Za-z]{3})[a-z]* ([0-9]{1,2})(?:,| at|, at) )?([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm) \\(([^)]+)\\)$"
+        let pattern = "^(?:([A-Za-z]{3})[a-z]* ([0-9]{1,2})(?:,? ([0-9]{4}))?(?:,| at|, at) )?([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm) \\(([^)]+)\\)[^()]*$"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         func group(_ i: Int) -> String? {
             Range(match.range(at: i), in: text).map { String(text[$0]) }
         }
-        guard let zoneName = group(6), let zone = TimeZone(identifier: zoneName),
-              let hourText = group(3), var hour = Int(hourText), (1...12).contains(hour),
-              let meridiem = group(5)?.lowercased() else { return nil }
-        let minute = group(4).flatMap(Int.init) ?? 0
+        guard let zoneName = group(7), let zone = TimeZone(identifier: zoneName),
+              let hourText = group(4), var hour = Int(hourText), (1...12).contains(hour),
+              let meridiem = group(6)?.lowercased() else { return nil }
+        let minute = group(5).flatMap(Int.init) ?? 0
         guard (0...59).contains(minute) else { return nil }
         if hour == 12 { hour = 0 }
         if meridiem == "pm" { hour += 12 }
@@ -174,9 +175,11 @@ public enum ClaudeUsageParser {
             guard let month = months[String(monthName)], let day = Int(dayText), (1...31).contains(day) else { return nil }
             parts.month = month
             parts.day = day
+            let year = group(3).flatMap(Int.init)
+            if let year { parts.year = year }
             result = calendar.date(from: parts)
-            // 跨年：12 月底看到「Jan 2」
-            if let date = result, date < now.addingTimeInterval(-86400) {
+            // 跨年：12 月底看到「Jan 2」（面板写了年份就按它的）
+            if year == nil, let date = result, date < now.addingTimeInterval(-86400) {
                 parts.year = (parts.year ?? 0) + 1
                 result = calendar.date(from: parts)
             }
