@@ -74,8 +74,10 @@ public struct LineCursor {
     /// 分块读，每块读完马上释放：扫描是后台队列上的一个任务，不包 autoreleasepool 的话，
     /// 读过的块要等整个任务结束才一起释放，第一次扫几百 MB 日志时内存会跟着涨
     /// onReset：认出文件被换掉（或截短）、要从头读时先调用，调用方据此丢掉旧文件的状态
-    public mutating func readAppended(from url: URL, size: UInt64, onReset: (() -> Void)? = nil, onLine: (Data) -> Void) {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+    /// 返回是否读完本轮已知的内容。打不开和没有新行要能区分，半行仍按原规则留到下次。
+    @discardableResult
+    public mutating func readAppended(from url: URL, size: UInt64, onReset: (() -> Void)? = nil, onLine: (Data) -> Void) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         // 先认文件：身份记着的话，按记着的长度重算开头指纹，对不上就是换了
         if let known = identity {
@@ -83,19 +85,25 @@ public struct LineCursor {
             if current != known { reset(); onReset?() }
         }
         if size < offset { reset(); onReset?() }
-        guard size > offset else { return }
-        guard (try? handle.seek(toOffset: offset)) != nil else { return }
-        var more = true
+        guard size > offset else { return true }
+        guard (try? handle.seek(toOffset: offset)) != nil else { return false }
+        var more = true, failed = false
         while more {
             more = autoreleasepool {
-                guard let chunk = try? handle.read(upToCount: 8 << 20), !chunk.isEmpty else { return false }
-                offset += UInt64(chunk.count)
-                consume(chunk, onLine: onLine)
-                return true
+                do {
+                    guard let chunk = try handle.read(upToCount: 8 << 20), !chunk.isEmpty else { return false }
+                    offset += UInt64(chunk.count)
+                    consume(chunk, onLine: onLine)
+                    return true
+                } catch {
+                    failed = true
+                    return false
+                }
             }
         }
         // 记下读到现在这个位置时文件的身份（开头最多 headLength 个字节）
         identity = FileIdentity.of(handle, headLength: min(UInt64(Self.headLength), offset))
+        return !failed && offset >= size && identity != nil
     }
 
     private mutating func consume(_ chunk: Data, onLine: (Data) -> Void) {

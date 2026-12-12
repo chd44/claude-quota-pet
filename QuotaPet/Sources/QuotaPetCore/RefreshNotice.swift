@@ -41,7 +41,7 @@ public struct RefreshNotice: Equatable {
         return RefreshNotice(entry: entry, kind: .tooSoon, text: text, at: now)
     }
 
-    /// Codex：重新读一遍本机日志（马上完成）。有读数就报读数是什么时候的
+    /// Codex：读完本轮本机日志。有读数就报读数是什么时候的
     public static func codexReloaded(officialAt: Date?, now: Date) -> RefreshNotice {
         guard let officialAt else {
             return RefreshNotice(entry: .codex, kind: .failed,

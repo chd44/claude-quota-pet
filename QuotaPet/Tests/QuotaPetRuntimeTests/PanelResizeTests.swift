@@ -6,6 +6,19 @@ import XCTest
 /// 卡不卡这里测不出来（把 animates 改回 true 也能过），要看掉帧得另外量
 @MainActor
 final class PanelResizeTests: XCTestCase {
+    func testScreenLimitChangesWithoutWaitingForANewContentMeasurement() {
+        let state = OfficialPanelState()
+        var heights: [CGFloat] = []
+        state.onHeightChange = { heights.append($0) }
+        state.measure(437.5)
+        state.maxHeight = 300
+        state.measure(0) // 切页过程的空布局不能覆盖原高
+        state.maxHeight = 340
+        state.measure(464)
+        state.maxHeight = 650
+        XCTAssertEqual(heights, [438, 300, 340, 340, 464])
+    }
+
     func testPopoverResizesGradually() async throws {
         _ = NSApplication.shared
         let anchor = NSWindow(contentRect: NSRect(x: 300, y: 700, width: 60, height: 24), styleMask: [.borderless], backing: .buffered, defer: false)

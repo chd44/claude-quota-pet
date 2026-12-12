@@ -7,7 +7,7 @@ import XCTest
 /// 悬停预览的进出：用合成的鼠标移动事件走一遍「头像 → 卡片 → 离开」
 @MainActor
 final class PetPreviewHoverTests: XCTestCase {
-    private var window: NSWindow!
+    private var window: PreviewTestWindow!
     private var host: NSHostingView<AnyView>!
     private var entered = false
 
@@ -20,7 +20,7 @@ final class PetPreviewHoverTests: XCTestCase {
                                         stateArt: { _, _ in NSImage(size: NSSize(width: 96, height: 96)) }, family: .claude, onBack: {})
         host = NSHostingView(rootView: AnyView(view.frame(width: 340)))
         let size = host.fittingSize
-        window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window = PreviewTestWindow(contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
@@ -48,6 +48,86 @@ final class PetPreviewHoverTests: XCTestCase {
         }
         host.mouseMoved(with: event)
         await wait(0.05)
+    }
+
+    private func descendant<T: NSView>(_ type: T.Type, in root: NSView) -> T? {
+        if let found = root as? T { return found }
+        for view in root.subviews {
+            if let found = descendant(type, in: view) { return found }
+        }
+        return nil
+    }
+
+    func testChangingFamilyWhileCrossingGapCancelsOldPreview() async throws {
+        try await move(45, 105)
+        await wait(0.5)
+        let old = try XCTUnwrap(descendant(SwipeCatcher.CatcherView.self, in: host))
+        try await move(170, 60)
+        let tabs = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
+        tabs.selectedSegment = 1
+        XCTAssertTrue(tabs.sendAction(tabs.action, to: tabs.target))
+        try await move(295, 210)
+        await wait(0.7)
+        XCTAssertFalse(old.isCatching)
+        XCTAssertFalse(showing, "从切换条快速进入卡片也不能留下上一家的预览")
+    }
+
+    func testOnlyAvatarAndVisiblePreviewTakeWheelEvents() async throws {
+        func wheel(_ x: CGFloat, _ y: CGFloat) {
+            NSApp.sendEvent(PreviewWheel(window, host.convert(NSPoint(x: x, y: y), to: nil)))
+        }
+        wheel(170, 60)
+        XCTAssertEqual(window.receivedWheels, 1)
+        window.receivedWheels = 0
+        try await move(45, 105)
+        await wait(0.5)
+        XCTAssertTrue(showing)
+        let catcher = try XCTUnwrap(descendant(SwipeCatcher.CatcherView.self, in: host))
+        var steps = 0
+        catcher.onStep = { steps += $0 }
+        wheel(45, 105)
+        wheel(180, 210)
+        XCTAssertEqual(steps, 2)
+        XCTAssertEqual(window.receivedWheels, 0)
+        try await move(170, 60)
+        wheel(170, 60)
+        XCTAssertEqual(window.receivedWheels, 1, "预览还没消失时，切换条上的滚动也应交还设置页")
+    }
+
+    func testWheelOwnershipFollowsVisibleCardAndGestureStart() throws {
+        let catcher = SwipeCatcher.CatcherView(frame: NSRect(x: 10, y: 40, width: 90, height: 60))
+        let container = NSView(frame: host.bounds)
+        window.contentView = container
+        container.addSubview(catcher)
+        defer { catcher.removeFromSuperview() }
+        var steps = 0
+        catcher.onStep = { steps += $0 }
+        func send(_ x: CGFloat, _ phase: NSEvent.Phase = [], momentum: NSEvent.Phase = []) {
+            let point = container.convert(NSPoint(x: x, y: 55), to: nil)
+            NSApp.sendEvent(PreviewWheel(window, point, phase: phase, momentum: momentum))
+        }
+        send(180, .began)
+        send(50, .changed)
+        send(50, .ended)
+        XCTAssertEqual(steps, 0)
+        XCTAssertEqual(window.receivedWheels, 3)
+        send(50, .began)
+        send(180, .changed)
+        send(180, .ended)
+        let beforeMomentum = steps
+        send(180, momentum: .began)
+        send(180, momentum: .ended)
+        XCTAssertEqual(steps, beforeMomentum)
+        XCTAssertGreaterThan(steps, 0)
+        XCTAssertEqual(window.receivedWheels, 3)
+        // 卡片滚出窗口，即使还有一个可见的关联头像，也不再拦截。
+        let avatar = SwipeCatcher.Target()
+        avatar.view = container
+        catcher.avatar = avatar
+        catcher.setFrameOrigin(NSPoint(x: 10, y: container.bounds.maxY + 5))
+        send(50)
+        XCTAssertEqual(window.receivedWheels, 4)
+        XCTAssertEqual(steps, beforeMomentum)
     }
 
     private var showing: Bool {
@@ -102,5 +182,55 @@ final class PetPreviewHoverTests: XCTestCase {
         }
         await wait(0.8)
         XCTAssertFalse(showing, "点一下卡片就收起，不挡下面的设置")
+    }
+}
+
+private final class PreviewTestWindow: NSWindow {
+    var receivedWheels = 0
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel {
+            receivedWheels += 1
+        } else {
+            super.sendEvent(event)
+        }
+    }
+}
+
+private final class PreviewWheel: NSEvent {
+    private let target: NSWindow
+    private let point: NSPoint
+    private let gesture: NSEvent.Phase
+    private let momentum: NSEvent.Phase
+    init(_ window: NSWindow, _ point: NSPoint, phase: NSEvent.Phase = [], momentum: NSEvent.Phase = []) {
+        self.gesture = phase
+        self.momentum = momentum
+        target = window
+        self.point = point
+        super.init()
+    }
+    required init?(coder: NSCoder) { nil }
+    override var type: NSEvent.EventType { .scrollWheel }
+    override var window: NSWindow? { target }
+    override var windowNumber: Int { target.windowNumber }
+    override var locationInWindow: NSPoint { point }
+    override var deltaX: CGFloat { 0 }
+    override var deltaY: CGFloat { -1 }
+    override var scrollingDeltaY: CGFloat { -1 }
+    override var scrollingDeltaX: CGFloat { 0 }
+    override var momentumPhase: NSEvent.Phase { momentum }
+    override var phase: NSEvent.Phase { gesture }
+    override var hasPreciseScrollingDeltas: Bool { false }
+}
+
+extension PetPreviewHoverTests {
+    func testEnglishListFitsElevenStatesAndTheHint() {
+        let previous = L10n.language
+        defer { L10n.language = previous }
+        L10n.language = .en
+        let states = PetState.allCases.dropLast().map { (state: $0, image: NSImage(size: NSSize(width: 96, height: 96))) }
+        let card = PetPreviewCard(style: .list, name: "Flora", states: states, isCustom: true)
+        let view = NSHostingView(rootView: card.frame(width: 312).fixedSize(horizontal: false, vertical: true))
+        // 11 行、上下内边距、提示间距、英文提示至少两行。
+        XCTAssertGreaterThanOrEqual(view.fittingSize.height, 11 * 18 + 18 + 8 + 24)
     }
 }

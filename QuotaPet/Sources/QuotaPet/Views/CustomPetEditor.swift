@@ -6,7 +6,7 @@ struct CustomPetEditor: View {
     @ObservedObject var store: CustomPetStore
     let id: String
     /// 给这个状态选一张图（外面弹文件选择窗口），选好并存上了返回 true
-    var onPick: (PetState) -> Bool = { _ in false }
+    var onPick: (PetState) async -> Bool = { _ in false }
     var onDelete: () -> Void = {}
     /// 改动没存上时提示
     var onError: (Error) -> Void = { _ in }
@@ -19,6 +19,7 @@ struct CustomPetEditor: View {
     @State private var crop = PetCrop(x: 0.5, y: 0.5, zoom: 1)
     @State private var dragStart: PetCrop?
     @State private var confirmingDelete = false
+    @State private var requestedState: PetState?
 
     private static let stage = 132.0
 
@@ -42,8 +43,14 @@ struct CustomPetEditor: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(confirmingDelete ? Color.red : .secondary)
+                .disabled(store.isImporting || store.issue == .unavailable)
             }
             .padding(.bottom, 2)
+
+            if store.issue == .unavailable {
+                Text(tr("图库暂时无法写入，请返回设置页重试。", "The library is unavailable. Go back to Settings to retry."))
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+            }
 
             SettingsCard {
                 HStack(alignment: .top, spacing: 12) {
@@ -51,6 +58,7 @@ struct CustomPetEditor: View {
                     controls
                 }
             }
+            .disabled(store.isImporting || store.issue == .unavailable)
 
             SettingsCard {
                 Text(tr("不同状态的图（没配的都用「默认」）", "Pictures per state (others use “Default”)"))
@@ -59,6 +67,7 @@ struct CustomPetEditor: View {
                     ForEach([.normal] + PetState.allCases.filter { $0 != .normal }, id: \.self) { cell($0) }
                 }
             }
+            .disabled(store.isImporting || store.issue == .unavailable)
 
             Text(tr("图片只存在这台 Mac 上，不上传。", "Pictures stay on this Mac and are never uploaded."))
                 .font(.system(size: 10.5))
@@ -69,6 +78,11 @@ struct CustomPetEditor: View {
         .onAppear {
             name = store.pet(id)?.name ?? ""
             load(.normal)
+        }
+        .task(id: requestedState) {
+            guard let item = requestedState else { return }
+            if await onPick(item) { load(item) }
+            requestedState = nil
         }
         .onDisappear(perform: saveName)  // 返回、面板收起时存；不在每敲一个字时写盘
     }
@@ -120,9 +134,10 @@ struct CustomPetEditor: View {
                 Button(tr("换图…", "Replace…")) { pick(state) }
                 if state != .normal {
                     Button(tr("移除", "Remove")) {
-                        let removed = state
-                        load(.normal)
-                        attempt { try store.removeImage(state: removed, of: id) }
+                        attempt {
+                            try store.removeImage(state: state, of: id)
+                            load(.normal)
+                        }
                     }
                 }
             }
@@ -162,7 +177,7 @@ struct CustomPetEditor: View {
         .accessibilityAddTraits(item == state ? .isSelected : [])
     }
 
-    private func pick(_ item: PetState) { if onPick(item) { load(item) } }
+    private func pick(_ item: PetState) { requestedState = item }
 
     private func load(_ item: PetState) {
         confirmingDelete = false
@@ -171,11 +186,26 @@ struct CustomPetEditor: View {
         crop = store.pet(id)?.crops[item.rawValue] ?? crop
     }
 
-    private func saveCrop() { attempt { try store.setCrop(crop, state: state, of: id) } }
+    private func saveCrop() {
+        attempt { try Self.save(&crop, state: state, of: id, in: store) }
+    }
+
+    static func save(_ draft: inout PetCrop, state: PetState, of id: String, in store: CustomPetStore) throws {
+        do {
+            try store.setCrop(draft, state: state, of: id)
+        } catch {
+            if let saved = store.pet(id)?.crops[state.rawValue] { draft = saved }
+            throw error
+        }
+    }
 
     private func saveName() {
-        guard let saved = store.pet(id)?.name, saved != name else { return }
-        attempt { try store.rename(id, to: name) }
+        guard let saved = store.pet(id)?.name, saved != name, store.issue != .unavailable else { return }
+        do { try store.rename(id, to: name) }
+        catch {
+            name = saved
+            onError(error)
+        }
     }
 
     private func attempt(_ change: () throws -> Void) { do { try change() } catch { onError(error) } }

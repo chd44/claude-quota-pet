@@ -39,6 +39,18 @@ final class UsageStore: ObservableObject {
         refresh()
     }
 
+    /// 手动请求按实际排到的批次取结果，不采样缓存。多次排入同一轮的请求各完成一次。
+    private var codexRequests: [(RefreshNotice) -> Void] = []
+
+    func reloadCodex(_ completion: @escaping (RefreshNotice) -> Void) {
+        guard providers.contains(where: { $0.id == .codex }) else {
+            completion(.codexReloaded(officialAt: nil, now: Date()))
+            return
+        }
+        codexRequests.append(completion)
+        refresh([.codex])
+    }
+
     /// 面板和菜单栏要显示的几家
     var shown: [UsageSnapshot] { UsageSnapshot.visible(snapshots, hidden: settings.hiddenProviders) }
 
@@ -123,11 +135,25 @@ final class UsageStore: ObservableObject {
     private func launch(_ id: ProviderID) {
         guard let provider = providers.first(where: { $0.id == id }) else { return }
         let gate = gate
+        let requests = id == .codex ? codexRequests : []
+        if id == .codex { codexRequests.removeAll() }
         queue.async { [weak self] in
             gate.began(id, now: ProcessInfo.processInfo.systemUptime)
             let result = Result { try provider.snapshot(now: Date()) }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.finish(id, result) }
+                MainActor.assumeIsolated {
+                    self?.finish(id, result)
+                    guard !requests.isEmpty else { return }
+                    let notice: RefreshNotice
+                    switch result {
+                    case .success(let reading) where !reading.readIncomplete:
+                        notice = .codexReloaded(officialAt: reading.hasData ? reading.officialAt : nil, now: Date())
+                    default:
+                        notice = RefreshNotice(entry: .codex, kind: .failed,
+                                               text: tr("未能完整读取 Codex 额度，请稍后重试", "Couldn’t read all Codex usage data. Try again later."), at: Date())
+                    }
+                    requests.forEach { $0(notice) }
+                }
             }
         }
     }

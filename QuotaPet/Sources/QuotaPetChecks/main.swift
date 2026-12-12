@@ -149,6 +149,7 @@ do {
     check(swipe.feed(dx: -20, dy: 3, precise: true, began: true) == 0 && swipe.feed(dx: -20, dy: 0, precise: true) == 1, "左滑够远翻到下一张")
     check(swipe.feed(dx: 0, dy: -90, precise: true) == 0, "认定横滑后不理会竖向")
     check(swipe.feed(dx: -300, dy: 0, precise: true, momentum: true) == 0, "手指离开后的惯性不翻页")
+    check(swipe.feed(dx: 0, dy: -1, precise: false, momentum: true) == 0, "普通滚轮也要忽略带惯性标记的事件")
     check(swipe.feed(dx: 2, dy: 33, precise: true, began: true) == -1, "往下滑翻回上一张")
     check(swipe.feed(dx: 0, dy: -20, precise: true, began: true) == 0, "重新开始滑，上次剩的距离不算")
     check(swipe.feed(dx: 0, dy: 0, precise: true, began: true) == 0 && swipe.feed(dx: -40, dy: 1, precise: true) == 1, "刚放上手指没动时先不认方向")

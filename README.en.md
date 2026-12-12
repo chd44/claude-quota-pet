@@ -37,7 +37,7 @@ When a new version is out, an update button appears in the panel; one click down
 - **Never reads** your credentials.
 - **Keeps no conversation content**: to tell which service you're using, it looks only at file metadata such as write times and sizes for Claude; for agy it also reads the source, type and time that precede the content in step logs, never parsing the content; for Codex it parses each session-log line as JSON and keeps only the event type, time and the quota fields the server reports. Message text from any service is never stored or shown.
 - **Never sends** requests to a model or calls private endpoints.
-- **Custom pet pictures stay on your Mac**: pictures you add are re-encoded into `~/Library/Application Support/QuotaPet/CustomPets` without location or other metadata, the original file path is not recorded, nothing is uploaded, and deleting the pet deletes them.
+- **Custom pet pictures stay on your Mac.** QuotaPet re-encodes them in `~/Library/Application Support/QuotaPet/CustomPets` without location information or the original file path. Nothing is uploaded. You can edit the default name, which comes from the filename. Deleting a pet removes its local copies. If a file was locked or replaced, Settings prompts you to check it and retry. QuotaPet pauses writes if it can’t read the library in full.
 - **Its only network access**: once a day it asks GitHub for this repository's latest version number (with a few limited retries if GitHub can't be reached), sending nothing about your Mac. If GitHub rate-limits it, you can check again by hand once the limit lifts. You can turn this off in Settings.
 - Everything is open source. “Full behaviour details” below lists exactly which files are read and how often.
 

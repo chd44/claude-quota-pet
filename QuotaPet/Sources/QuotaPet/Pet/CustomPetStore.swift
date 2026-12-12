@@ -3,15 +3,15 @@ import ImageIO
 import UniformTypeIdentifiers
 import QuotaPetCore
 
-/// 用户自己加的宠物形象。图片重新编码后存在本机 Application Support/QuotaPet/CustomPets（不带原图的拍摄地点等信息，
-/// 不记原文件的路径），不联网、不上传。每个形象至少有一张默认图（normal），别的状态没配图就都用它
+/// 用户自己加的宠物形象。只把重新编码的图和取景保存在本机，不记原路径，不联网。
 @MainActor
 final class CustomPetStore: ObservableObject {
     struct Pet: Codable, Identifiable, Equatable {
         let id: String
         var name: String
-        /// 有图的状态（PetState.rawValue）和它的取景
         var crops: [String: PetCrop]
+        /// 早期图库和首次配图沿用 id-state.png，替换时用独立版本，索引里不存路径。
+        var revisions: [String: UUID]?
 
         var label: String {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,17 +19,30 @@ final class CustomPetStore: ObservableObject {
         }
     }
 
-    enum Failure: Error { case unreadable, notSaved }
+    enum Failure: Error { case unreadable, notSaved, libraryUnavailable }
+    enum Issue { case unavailable, cleanupPending }
 
-    /// 原图最长边存到这么大：放大 4 倍取景后仍够面板的 2 倍图用
-    static let sourcePixels = 1024
-
+    nonisolated static let sourcePixels = 1024
     static let nameLimit = 20
 
     @Published private(set) var pets: [Pet] = []
-    /// nil：不读也不写本机（演示、预览图）
-    private let directory: URL?
-    private var rendered: [String: NSImage] = [:]
+    @Published private(set) var issue: Issue?
+    @Published private var importID: UUID?
+    var isImporting: Bool { importID != nil }
+    private let files: CustomPetFiles?
+    private let rendered = NSCache<NSString, NSImage>()
+
+    /// 只有确定索引完整时，才把已经删除的形象从各家记忆里移除。
+    func reconcileSelection(in settings: AppSettings) {
+        guard let files, issue != .unavailable else { return }
+        let remembered = Set(OfficialQuotaEntry.allCases.compactMap { settings.officialSelection.choice(for: $0).customID })
+        guard files.hasIndex else {
+            // 重启后整个目录都没了，仍有自定义选择就不能把它当成首次使用。
+            if !remembered.isEmpty { issue = .unavailable }
+            return
+        }
+        for id in remembered where pet(id) == nil { settings.forgetCustomPet(id) }
+    }
 
     static var defaultDirectory: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -37,47 +50,65 @@ final class CustomPetStore: ObservableObject {
     }
 
     init(directory: URL?) {
-        self.directory = directory
-        guard let index, let data = try? Data(contentsOf: index),
-              let saved = try? JSONDecoder().decode([Pet].self, from: data) else { return }
-        // 图被手动删了的形象不列出来
-        pets = saved.filter { pet in
-            OfficialPetChoice.isCustomID(pet.id) && pet.crops[PetState.normal.rawValue] != nil
-                && file(pet.id, .normal).map { FileManager.default.fileExists(atPath: $0.path) } == true
-        }
+        // nil 仅用于演示和预览，不碰真实图库。
+        files = directory.map(CustomPetFiles.init)
+        rendered.countLimit = 192
+        reload()
     }
 
-    private var index: URL? { directory?.appendingPathComponent("pets.json") }
-    private func file(_ id: String, _ state: PetState) -> URL? { directory?.appendingPathComponent("\(id)-\(state.rawValue).png") }
+    func reload() {
+        guard let files else { return }
+        rendered.removeAllObjects()
+        do {
+            pets = try files.load()
+            issue = !files.writable ? .unavailable : files.pending.isEmpty ? nil : .cleanupPending
+        } catch {
+            issue = .unavailable
+        }
+    }
 
     func pet(_ id: String) -> Pet? { pets.first { $0.id == id } }
 
     // MARK: - 增删改
 
-    /// 用一张图新建一个形象，名字先用文件名
     @discardableResult
     func add(from url: URL) throws -> Pet {
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12)
-        let image = try Self.load(url)
-        let pet = Pet(id: String(id), name: String(url.deletingPathExtension().lastPathComponent.prefix(Self.nameLimit)),
-                      crops: [PetState.normal.rawValue: .initial(for: image.size)])
-        try write(image, pet.id, .normal)
-        try commit(pets + [pet])
+        try add(Self.prepare(url), named: url.deletingPathExtension().lastPathComponent)
+    }
+
+    @discardableResult
+    func add(_ image: PreparedImage, named name: String) throws -> Pet {
+        let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
+        guard pet(id) == nil else { throw Failure.notSaved }
+        var pet = Pet(id: id, name: String(name.prefix(Self.nameLimit)), crops: [:])
+        assign(image, state: .normal, to: &pet)
+        try commit(pets + [pet], png: image.png)
         return pet
     }
 
-    /// 给某个状态配图，或者换掉它原来的图
     func setImage(_ url: URL, state: PetState, of id: String) throws {
-        let image = try Self.load(url)
-        try write(image, id, state)
-        try update(id) { $0.crops[state.rawValue] = .initial(for: image.size) }
+        try setImage(Self.prepare(url), state: state, of: id)
     }
 
-    /// 去掉某个状态自己的图，改回用默认图。默认图只能换，不能去掉
+    func setImage(_ image: PreparedImage, state: PetState, of id: String) throws {
+        try update(id, png: image.png) { assign(image, state: state, to: &$0) }
+    }
+
+    private func assign(_ image: PreparedImage, state: PetState, to pet: inout Pet) {
+        let key = state.rawValue
+        if pet.crops[key] != nil || files?.exists(.init(pet, state)) == true {
+            if pet.revisions == nil { pet.revisions = [:] }
+            pet.revisions?[key] = UUID()
+        }
+        pet.crops[key] = .initial(for: image.size)
+    }
+
     func removeImage(state: PetState, of id: String) throws {
         guard state != .normal else { return }
-        try update(id) { $0.crops[state.rawValue] = nil }
-        if let file = file(id, state) { try? FileManager.default.removeItem(at: file) }
+        try update(id) {
+            $0.crops[state.rawValue] = nil
+            $0.revisions?[state.rawValue] = nil
+        }
     }
 
     func setCrop(_ crop: PetCrop, state: PetState, of id: String) throws {
@@ -87,73 +118,131 @@ final class CustomPetStore: ObservableObject {
     func rename(_ id: String, to name: String) throws { try update(id) { $0.name = String(name.prefix(Self.nameLimit)) } }
 
     func delete(_ id: String) throws {
+        guard pet(id) != nil else { throw Failure.notSaved }
         try commit(pets.filter { $0.id != id })
-        for state in PetState.allCases {
-            if let file = file(id, state) { try? FileManager.default.removeItem(at: file) }
-        }
     }
 
-    private func update(_ id: String, _ change: (inout Pet) -> Void) throws {
-        guard let at = pets.firstIndex(where: { $0.id == id }) else { return }
+    private func update(_ id: String, png: Data? = nil, _ change: (inout Pet) -> Void) throws {
+        guard let at = pets.firstIndex(where: { $0.id == id }) else { throw Failure.notSaved }
         var next = pets
         change(&next[at])
-        try commit(next)
+        try commit(next, png: png)
     }
 
-    /// 先写盘再换内存里的：没存上就保持原样
-    private func commit(_ next: [Pet]) throws {
-        guard let index else { throw Failure.notSaved }
-        do { try JSONEncoder().encode(next).write(to: index, options: .atomic) } catch { throw Failure.notSaved }
-        rendered = [:]
+    private func commit(_ next: [Pet], png: Data? = nil) throws {
+        guard let files else { throw Failure.notSaved }
+        guard issue != .unavailable else { throw Failure.libraryUnavailable }
+        do {
+            try files.save(next, replacing: pets, png: png)
+        } catch {
+            if !files.writable {
+                rendered.removeAllObjects()
+                issue = .unavailable
+                throw Failure.libraryUnavailable
+            }
+            if !files.pending.isEmpty { issue = .cleanupPending }
+            throw Failure.notSaved
+        }
+        // 改名不影响图片。取景或配图改变时只清掉该状态的两种尺寸。
+        let byID = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
+        for old in pets where old != byID[old.id] {
+            let new = byID[old.id]
+            for key in old.crops.keys where old.crops[key] != new?.crops[key] || old.revisions?[key] != new?.revisions?[key] {
+                for menu in [false, true] { rendered.removeObject(forKey: cacheKey(old.id, key, menu)) }
+            }
+        }
+        issue = files.pending.isEmpty ? nil : .cleanupPending
         pets = next
     }
 
-    private func write(_ image: CGImage, _ id: String, _ state: PetState) throws {
-        guard let directory, let file = file(id, state) else { throw Failure.notSaved }
-        let data = NSMutableData()
-        guard let target = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { throw Failure.notSaved }
-        CGImageDestinationAddImage(target, image, nil)
-        guard CGImageDestinationFinalize(target) else { throw Failure.notSaved }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: file, options: .atomic)
-        } catch { throw Failure.notSaved }
+    // MARK: - 导入
+
+    struct PreparedImage: Sendable {
+        let png: Data
+        let size: CGSize
     }
 
-    /// 读图：按拍摄方向转正、缩到 sourcePixels 以内；动图只取第一帧
-    private static func load(_ url: URL) throws -> CGImage {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: sourcePixels,
-              ] as CFDictionary) else { throw Failure.unreadable }
-        return image
+    /// 串行解码，避免多次开关面板时积压多份大图。排队期间已取消的请求不再打开文件。
+    private actor ImageLoader {
+        func load(_ url: URL, decode: @Sendable (URL) throws -> PreparedImage) throws -> PreparedImage {
+            try Task.checkCancellation()
+            return try decode(url)
+        }
+    }
+    private let loader = ImageLoader()
+
+    func prepareForImport(_ url: URL, decode: @escaping @Sendable (URL) throws -> PreparedImage = { try CustomPetStore.prepare($0) }) async throws -> PreparedImage {
+        try Task.checkCancellation()
+        guard !isImporting else { throw Failure.notSaved }
+        let id = UUID()
+        importID = id
+        defer { finishImport(id) }
+        return try await withTaskCancellationHandler {
+            let image = try await loader.load(url, decode: decode)
+            try Task.checkCancellation()
+            return image
+        } onCancel: {
+            // 系统解码不一定能中断，先释放界面。迟到的结果不能清掉下一次请求。
+            Task { @MainActor [weak self] in self?.finishImport(id) }
+        }
+    }
+
+    private func finishImport(_ id: UUID) {
+        if importID == id { importID = nil }
+    }
+
+    /// 只取第一帧，按方向转正。JPEG 即使截断，ImageIO 也可能补灰并报告解码成功。
+    nonisolated static func prepare(_ url: URL) throws -> PreparedImage {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.unreadable }
+        if CGImageSourceGetType(source) as String? == UTType.jpeg.identifier {
+            // 主图最后一段扫描后必须有结束标记，不能把内嵌缩略图的结束标记算进去。
+            guard let scan = data.range(of: Data([0xff, 0xda]), options: .backwards),
+                  data[scan.upperBound...].range(of: Data([0xff, 0xd9])) != nil else { throw Failure.unreadable }
+        }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: sourcePixels,
+        ] as CFDictionary), CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { throw Failure.unreadable }
+        let output = NSMutableData()
+        guard let target = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { throw Failure.notSaved }
+        CGImageDestinationAddImage(target, image, nil)
+        guard CGImageDestinationFinalize(target) else { throw Failure.notSaved }
+        return PreparedImage(png: output as Data, size: image.size)
     }
 
     // MARK: - 取图
 
-    /// 某个状态自己的原图；没给这个状态配图时是 nil
+    private func cacheKey(_ id: String, _ state: String, _ menu: Bool) -> NSString { "\(id)-\(state)-\(menu)" as NSString }
+
+    private func file(_ id: String, _ state: PetState) -> URL? {
+        guard let pet = pet(id), pet.crops[state.rawValue] != nil else { return nil }
+        return files?.url(.init(pet, state))
+    }
+
     func source(_ id: String, _ state: PetState) -> CGImage? {
-        guard pet(id)?.crops[state.rawValue] != nil, let file = file(id, state),
-              let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        guard let file = file(id, state), let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    /// 某个状态自己的图，按取景裁好；没配图时是 nil。menuBar：菜单栏的小头像，切圆角（方形照片直接放上去很突兀）
     func image(_ id: String, _ state: PetState, menuBar: Bool = false) -> NSImage? {
-        let key = "\(id)-\(state.rawValue)-\(menuBar)"
-        if let cached = rendered[key] { return cached }
-        guard let crop = pet(id)?.crops[state.rawValue], let source = source(id, state) else { return nil }
+        guard let pet = pet(id), let crop = pet.crops[state.rawValue] else { return nil }
+        let key = cacheKey(id, state.rawValue, menuBar)
+        if let cached = rendered.object(forKey: key) {
+            if files?.exists(.init(pet, state)) == true { return cached }
+            rendered.removeObject(forKey: key)
+            return nil
+        }
+        guard let source = source(id, state) else { return nil }
         let points = menuBar ? PetSprites.iconPoints : PetSprites.portraitPoints
         guard let image = Self.render(source, crop, points: points, cornerRadius: menuBar ? 5 : 0) else { return nil }
-        rendered[key] = image
+        rendered.setObject(image, forKey: key)
         return image
     }
 
-    /// 这个状态该显示的图：没配图就用默认图
     func shown(_ id: String, _ state: PetState, menuBar: Bool = false) -> NSImage? {
-        image(id, state, menuBar: menuBar) ?? image(id, .normal, menuBar: menuBar)
+        image(id, state, menuBar: menuBar) ?? (state == .normal ? nil : image(id, .normal, menuBar: menuBar))
     }
 
     /// 裁出取景框，画成 points 大小的 2 倍图
@@ -162,7 +251,7 @@ final class CustomPetStore: ObservableObject {
         guard let part = source.cropping(to: crop.rect(in: source.size)),
               let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
         context.interpolationQuality = .high
         if cornerRadius > 0 {
@@ -170,6 +259,13 @@ final class CustomPetStore: ObservableObject {
             context.clip()
         }
         context.draw(part, in: rect)
+        // 无额度文字时，全透明菜单图会让状态栏按钮无法辨认。保留面板原图。
+        if cornerRadius > 0, let bytes = context.data?.assumingMemoryBound(to: UInt8.self) {
+            let visible = (0..<pixels).contains { y in
+                (0..<pixels).contains { x in bytes[y * context.bytesPerRow + 4 * x + 3] != 0 }
+            }
+            guard visible else { return nil }
+        }
         return context.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: points, height: points)) }
     }
 }

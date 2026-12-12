@@ -43,13 +43,18 @@ final class AppSettings: ObservableObject {
                              antigravity: officialAntigravityPet)
     }
 
+    /// 只有真正的点选才保护十分钟。重选同一项也算，自动切换、启动修复和删除回退不算。
+    private(set) var lastManualSelection: TimeInterval?
+
     func selectOfficialPet(_ choice: OfficialPetChoice) {
+        lastManualSelection = ProcessInfo.processInfo.systemUptime
         var selection = officialSelection
         selection.select(choice)
         saveOfficialSelection(selection)
     }
 
-    func selectOfficialEntry(_ entry: OfficialQuotaEntry) {
+    func selectOfficialEntry(_ entry: OfficialQuotaEntry, manually: Bool = true) {
+        if manually { lastManualSelection = ProcessInfo.processInfo.systemUptime }
         var selection = officialSelection
         selection.select(entry: entry)
         saveOfficialSelection(selection)
@@ -58,6 +63,7 @@ final class AppSettings: ObservableObject {
     /// 删掉自定义形象时调用：用着它的几家换回自己的第一款
     func forgetCustomPet(_ id: String) {
         var selection = officialSelection
+        guard OfficialQuotaEntry.allCases.contains(where: { selection.choice(for: $0).customID == id }) else { return }
         selection.forget(customID: id)
         saveOfficialSelection(selection)
     }
@@ -66,7 +72,7 @@ final class AppSettings: ObservableObject {
         officialClaudePet = selection.choice(for: .claude)
         officialCodexPet = selection.choice(for: .codex)
         officialAntigravityPet = selection.choice(for: .antigravity)
-        officialPetChoice = selection.choice
+        if officialPetChoice != selection.choice { officialPetChoice = selection.choice }
     }
 
     /// Codex 的宠物形象（和 Claude 各选各的，见 PetStyle.codexChoices）
@@ -169,11 +175,14 @@ final class AppSettings: ObservableObject {
             ?? OfficialPetChoice(rawValue: defaults.string(forKey: Keys.petStyle) ?? "")
             ?? OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!
         officialPetChoice = initialOfficialPet
-        func saved(_ key: String) -> OfficialPetChoice? { OfficialPetChoice(rawValue: defaults.string(forKey: key) ?? "") }
+        func saved(_ key: String, for entry: OfficialQuotaEntry) -> OfficialPetChoice? {
+            guard let pet = OfficialPetChoice(rawValue: defaults.string(forKey: key) ?? ""), pet.entry == entry else { return nil }
+            return pet
+        }
         let initialOfficialSelection = OfficialPetSelection(choice: initialOfficialPet,
-            claude: saved(Keys.officialClaudePetStyle) ?? saved(Keys.petStyle),
-            codex: saved(Keys.officialCodexPetStyle) ?? saved(Keys.codexPetStyle),
-            antigravity: saved(Keys.officialAntigravityPetChoice))
+            claude: saved(Keys.officialClaudePetStyle, for: .claude) ?? saved(Keys.petStyle, for: .claude),
+            codex: saved(Keys.officialCodexPetStyle, for: .codex) ?? saved(Keys.codexPetStyle, for: .codex),
+            antigravity: saved(Keys.officialAntigravityPetChoice, for: .antigravity))
         officialClaudePet = initialOfficialSelection.choice(for: .claude)
         officialCodexPet = initialOfficialSelection.choice(for: .codex)
         officialAntigravityPet = initialOfficialSelection.choice(for: .antigravity)
