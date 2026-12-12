@@ -91,6 +91,10 @@ final class AppSettings: ObservableObject {
     @Published var petPreview: PetPreviewStyle {
         didSet { defaults.set(petPreview.rawValue, forKey: Keys.petPreview) }
     }
+    /// 每小时通过官方 Codex CLI 查一次重置卡（CodexResetMonitor）；只查看，不会使用
+    @Published var showCodexResets: Bool {
+        didSet { defaults.set(showCodexResets, forKey: Keys.showCodexResets) }
+    }
     /// 每天向 GitHub 查一次有没有新版本（AppUpdate）；有新版时面板和菜单里出现更新按钮
     @Published var checkForUpdates: Bool {
         didSet { defaults.set(checkForUpdates, forKey: Keys.checkForUpdates) }
@@ -159,6 +163,7 @@ final class AppSettings: ObservableObject {
         defaults.register(defaults: [
             Keys.animatePet: true,
             Keys.autoFollowActive: true,
+            Keys.showCodexResets: true,
             Keys.checkForUpdates: true,
             Keys.notificationsEnabled: true,
             Keys.thresholds: [75, 90, 100],
@@ -192,6 +197,7 @@ final class AppSettings: ObservableObject {
         animatePet = defaults.bool(forKey: Keys.animatePet)
         autoFollowActive = defaults.bool(forKey: Keys.autoFollowActive)
         petPreview = PetPreviewStyle(rawValue: defaults.string(forKey: Keys.petPreview) ?? "") ?? .stage
+        showCodexResets = defaults.bool(forKey: Keys.showCodexResets)
         checkForUpdates = defaults.bool(forKey: Keys.checkForUpdates)
         notificationsEnabled = defaults.bool(forKey: Keys.notificationsEnabled)
         thresholds = (defaults.array(forKey: Keys.thresholds) as? [Int]) ?? [75, 90, 100]
@@ -350,6 +356,7 @@ final class AppSettings: ObservableObject {
         static let animatePet = "animatePet"
         static let autoFollowActive = "autoFollowActive"
         static let petPreview = "petPreviewStyle"
+        static let showCodexResets = "showCodexResets"
         static let checkForUpdates = "checkForUpdates"
         static let updateLastAttempt = "updateLastAttempt"
         static let updateRateLimitedUntil = "updateRateLimitedUntil"
