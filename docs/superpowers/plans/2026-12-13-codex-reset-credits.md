@@ -477,10 +477,10 @@ grep -rnE 'ResetCredit/consume|excludeResetCreditDetails|supportsLunaReserve' So
 
 代理不得自行开始。先告诉用户：要退出正在运行的 QuotaPet、打开新构建的版本，它会用用户的 Codex 登录状态查询。得到同意后再做。
 
-- [ ] **步骤 1：** 请用户在官方页记下当前张数和到期时间。
-- [ ] **步骤 2：** 记下 `~/.codex/sessions` 里 `.jsonl` 的文件数（只数文件，不读内容）。用 `make app` 构建，退出旧的 QuotaPet，再从访达双击 `build/QuotaPet.app`。不用 `make run`，这样才能同时验证从访达启动的情况。
-- [ ] **步骤 3：** 对照面板和官方页：张数一致，到期时间一致。
-- [ ] **步骤 4：** ChatGPT 桌面端开着，隔 30 秒以上点刷新，共 5 次。之后确认：
+- [x] **步骤 1：** 请用户在官方页记下当前张数和到期时间。
+- [x] **步骤 2：** 记下 `~/.codex/sessions` 里 `.jsonl` 的文件数（只数文件，不读内容）。用 `make app` 构建，退出旧的 QuotaPet，再从访达双击 `build/QuotaPet.app`。不用 `make run`，这样才能同时验证从访达启动的情况。
+- [x] **步骤 3：** 对照面板和官方页：张数一致，到期时间一致。
+- [x] **步骤 4：** ChatGPT 桌面端开着，隔 30 秒以上点刷新，共 5 次。之后确认：
   - 官方页张数没变；
   - Codex 圆点没有因查询亮起，期间用户没用 Codex 时 `.jsonl` 文件数没变；
   - 没有残留的 `codex app-server --disable plugins` 进程；
@@ -488,6 +488,8 @@ grep -rnE 'ResetCredit/consume|excludeResetCreditDetails|supportsLunaReserve' So
   - 桌面端和终端 `codex` 都还是登录状态。
 - [ ] **步骤 5：** 在设置里关掉开关，这一行消失；再打开，重新出现。另外在查询途中关开关、合盖各两次，确认没有残留进程，桌面端和终端 `codex` 仍是登录状态（取消会直接结束 CLI，可能正赶上它在刷新令牌）。
 - [ ] **步骤 6：** 第二天再确认一次登录状态，因为令牌刷新不一定当场发生。
+
+2026-12-13 进度：步骤 1–4 通过；步骤 5 的开关和快速开关已试，合盖还没做；步骤 6 待第二天。
 
 张数变了或掉了登录：立即关掉开关，停止，不合并、不发布，把现象告诉用户。
 
