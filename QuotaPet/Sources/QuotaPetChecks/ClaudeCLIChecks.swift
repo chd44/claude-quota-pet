@@ -115,6 +115,35 @@ func checkClaudeCLIUsage() {
             == DateComponents(year: 2027, month: 1, day: 2, hour: 9), "跨年时面板写了年份「Jan 2, 2027, 9am」也认得")
     let badZone = ClaudeUsageParser.parse(lines: ["Current session", "5% used", "Resets 4am (Nowhere/Zone)"], now: now)
     check(badZone.status == .available && badZone.windows.first?.resetsAt == nil, "认不出的时区不编重置时间，但百分比照用")
+    // 面板可能在重置的那一分钟还显示旧的重置时间。保留刚读到的百分比，等下一次确认。
+    let iso = ISO8601DateFormatter()
+    func resetReading(_ time: String, _ text: String) -> ClaudeUsageReading {
+        ClaudeUsageParser.parse(lines: ["Current week", "99% used", "Resets " + text], now: iso.date(from: time)!)
+    }
+    for suffix in ["Nov 22 at 10am (UTC) · day 7 of 7", "Nov 22 at 9:56am (UTC)", "10am (UTC) · 5h of 5h"] {
+        let edge = resetReading("2026-11-22T10:00:30Z", suffix)
+        let window = edge.snapshot(now: edge.checkedAt).windows.first
+        check(window?.percent == 99 && window?.resetsAt == nil && window?.scheduleKnown == false, "刚读到时重置时间已过：\(suffix)")
+    }
+    for seconds in [30, 270, 330] {
+        let now = iso.date(from: "2026-11-22T10:00:00Z")!.addingTimeInterval(TimeInterval(seconds))
+        for label in ["Nov 22 at 10am (UTC)", "10am (UTC)"] {
+            let reading = ClaudeUsageParser.parse(lines: ["Current session", "99% used", "Resets " + label], now: now)
+            let window = reading.snapshot(now: now).windows.first
+            check(window?.percent == 99 && window?.resetsAt == nil, "刚过 \(seconds) 秒，不把旧重置推到明天：\(label)")
+        }
+    }
+    check(resetReading("2026-11-23T00:00:30Z", "11:59pm (UTC)").windows.first?.resetsAt == nil, "刚过午夜也可能拿到昨天的重置钟点")
+    let overlap = "2026-04-04T15:45:00Z"  // 悉尼第一次 02:45，45 分钟后还有第二次 02:30
+    for label in ["2:30am (Australia/Sydney)", "Apr 5, 2:30am (Australia/Sydney)"] {
+        check(resetReading(overlap, label).windows.first?.resetsAt == iso.date(from: "2026-04-04T16:30:00Z"),
+              "回拨时取下一次实际存在的同名钟点：\(label)")
+    }
+    check(resetReading("2026-02-27T08:00:00Z", "Feb 30, 2026, 9am (UTC)").windows.first?.resetsAt == nil, "不存在的日期不能自动滚进三月")
+    check(resetReading("2026-10-03T15:00:00Z", "Oct 4, 2:30am (Australia/Sydney)").windows.first?.resetsAt == nil, "跳过的本地钟点保持未知")
+    let staleReset = ClaudeUsageReading(status: .available, windows: [.init(kind: .session, usedPercent: 98, resetsAt: now.addingTimeInterval(-30))],
+                                        checkedAt: now).snapshot(now: now)
+    check(staleReset.windows.first?.percent == 98 && staleReset.windows.first?.scheduleKnown == false, "旧版缓存中刚过期的重置时刻不会清空用量")
     let far = ClaudeUsageParser.parse(lines: ["Current week", "5% used", "Resets Mar 3 at 10am (Australia/Sydney)"], now: now)
     check(far.windows.first?.resetsAt == nil, "离现在超过一周多的重置时间不可信")
     check(ClaudeUsageParser.parse(lines: ["Current session", "120% used"], now: now).status == .unknown, "超出 0–100 的百分比不收")

@@ -501,14 +501,14 @@ struct QuotaCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var resetText: String {
+    var resetText: String {
         if let reset = window.resetsAt {
             let when = Fmt.fromNow(reset.timeIntervalSince(now)), clock = Fmt.clock(reset, now: now)
             return window.percent >= 100
                 ? tr("\(when)恢复 · \(clock)", "Back \(when) · \(clock)")
                 : tr("\(when)重置 · \(clock)", "Resets \(when) · \(clock)")
         }
-        return window.percent < 0.5
+        return window.scheduleKnown && window.percent == 0
             ? tr("还没开始计时", "Not started yet")
             : tr("重置时间以官方页面为准", "See the official page for the reset time")
     }

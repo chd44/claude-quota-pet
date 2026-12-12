@@ -30,7 +30,19 @@ final class OfficialPanelState: ObservableObject {
     /// Claude 没读到额度时的原因（ClaudeUsageReading.problem）；正在读或读到了时为空
     @Published var claudeStatus = ""
     @Published var runningApps: Set<String> = []
-    @Published var maxHeight: CGFloat = .infinity
+    /// 屏幕限制与页面原高各自变化。切屏或重开时，内容不变也要重新计算。
+    private var naturalHeight: CGFloat = 420
+    var maxHeight: CGFloat = .infinity { didSet { reportHeight() } }
+    var onHeightChange: ((CGFloat) -> Void)?
+
+    func measure(_ height: CGFloat) {
+        guard height.isFinite, height > 40 else { return }
+        naturalHeight = ceil(height)
+        reportHeight()
+    }
+
+    private func reportHeight() { onHeightChange?(min(naturalHeight, maxHeight)) }
+
     /// 点了刷新、还没读完的几家：只有它们的刷新按钮转圈（后台自动读取不转）
     @Published var manualRefreshing: Set<OfficialQuotaEntry> = []
     /// 点了刷新后在页脚停几秒的结果提示
@@ -55,8 +67,8 @@ struct OfficialPanelRoot: View {
     var onOpenOfficial: (OfficialQuotaEntry) -> Void
     var onOpenAntigravity: () -> Void
     var onShellSetup: () -> Void
-    var onAddPet: (OfficialQuotaEntry) -> Void = { _ in }
-    var onPickPetImage: (PetState, String) -> Bool = { _, _ in false }
+    var onAddPet: (OfficialQuotaEntry) async -> Void = { _ in }
+    var onPickPetImage: (PetState, String) async -> Bool = { _, _ in false }
     var onDeletePet: (String) -> Void = { _ in }
     var onPetError: (Error) -> Void = { _ in }
     var onAgyInstallGuide: () -> Void = {}
@@ -72,6 +84,12 @@ struct OfficialPanelRoot: View {
 
     var body: some View {
         let entry = settings.officialPetChoice.entry
+        let measuredPage = state.page
+        let report: (CGFloat) -> Void = { height in
+            // 快速切页时，被撤掉的页面还可能送来最后一次布局结果。
+            guard state.page == measuredPage, settings.officialPetChoice.entry == entry else { return }
+            onHeight(height)
+        }
         let desktopID = entry == .claude ? AppWatcher.claudeBundleID : AppWatcher.codexBundleID
         Group {
             switch state.page {
@@ -98,9 +116,9 @@ struct OfficialPanelRoot: View {
                                      pokeArtwork: pokeArtwork,
                                      onPoke: { mood in state.chat.poke(mood: mood, now: Date()) },
                                      update: state.update, onUpdate: onUpdate, onUpdateRecheck: onUpdateRecheck,
-                                     pinFooter: true, onHeight: onHeight)
+                                     pinFooter: true, onHeight: report)
             case .settings:
-                page {
+                page(onHeight: report) {
                     OfficialSettingsView(settings: settings, customPets: customPets, stateArt: stateArt, onShellSetup: onShellSetup,
                                          onAddPet: onAddPet,
                                          onEditPet: { choice in
@@ -111,8 +129,8 @@ struct OfficialPanelRoot: View {
                 }
             case .customPet(let choice):
                 let id = choice.customID ?? ""
-                page {
-                    CustomPetEditor(store: customPets, id: id, onPick: { onPickPetImage($0, id) },
+                page(onHeight: report) {
+                    CustomPetEditor(store: customPets, id: id, onPick: { await onPickPetImage($0, id) },
                                     onDelete: {
                                         state.page = .settings
                                         onDeletePet(id)
@@ -121,13 +139,21 @@ struct OfficialPanelRoot: View {
                 }
             }
         }
+        .overlay {
+            if customPets.isImporting, state.page != .overview {
+                ProgressView(tr("正在处理图片…", "Preparing picture…"))
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .allowsHitTesting(false)
+            }
+        }
         .frame(width: 340)
         .frame(maxHeight: .infinity, alignment: .top)
         .id(settings.language)  // 换语言时整个面板重建
     }
 
     /// 设置、编辑页：可滚动，并把自然高度报给外面
-    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private func page<Content: View>(onHeight: @escaping (CGFloat) -> Void, @ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
             content().background(GeometryReader { Color.clear.preference(key: PanelHeightKey.self, value: $0.size.height) })
         }
@@ -169,9 +195,6 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     /// 固定下来而不是每次判断时再读设置：本次第一次查询结束会覆盖设置里的那一条
     private var previousRunClaudeQuery: (started: Date, ended: Date)?
     private var ownClaudeQueries: [(started: Date, ended: Date)] = []
-    /// 手动选择的时刻（单调时钟：开机以来的秒数，改系统时间不影响十分钟保护）
-    private var manualAt: TimeInterval?
-    private var autoSwitching = false
     private var subscriptions: Set<AnyCancellable> = []
     private var menuTracking = false
     private var revealPending = false
@@ -194,10 +217,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         self.usageStore = settings.allowsSystemActions
             ? UsageStore(providers: [CodexProvider(rejected: settings.codexRejectedRecords())], settings: settings) : nil
         super.init()
-        // 图片文件夹被手动删了：记着那个形象的几家换回自己的第一款
-        for entry in OfficialQuotaEntry.allCases {
-            if let id = settings.officialSelection.choice(for: entry).customID, customPets.pet(id) == nil { settings.forgetCustomPet(id) }
-        }
+        customPets.reconcileSelection(in: settings)
         if let button = item.button {
             button.target = self
             button.action = #selector(handleClick(_:))
@@ -205,6 +225,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             button.imagePosition = .imageOnly
         }
         menu.delegate = self
+        state.onHeightChange = { [weak self] height in self?.setPanelHeight(height) }
         configurePopover()
         agyMonitor.onChange = { [weak self] in self?.updateReading() }
         claudeMonitor.onChange = { [weak self] in self?.claudeQueryChanged() }
@@ -214,8 +235,6 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         claudeMonitor.select(true)
         updateReading()
         settings.$officialPetChoice.dropFirst().sink { [weak self] _ in
-            // 不是自动跟随切过去的，就是用户自己选的：之后 10 分钟内不自动切走
-            if self?.autoSwitching == false { self?.manualAt = ProcessInfo.processInfo.systemUptime }
             DispatchQueue.main.async { self?.updateImage() }
         }.store(in: &subscriptions)
         // 换了图、调了取景、删了形象：菜单栏头像跟着变（@Published 赋值前就通知，等新值落定）
@@ -357,8 +376,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                           onOpenOfficial: { [weak self] entry in self?.open(entry.url) },
                           onOpenAntigravity: { [weak self] in self?.launchAntigravity() },
                           onShellSetup: { [weak self] in self?.shellSetup() },
-                          onAddPet: { [weak self] entry in self?.addCustomPet(for: entry) },
-                          onPickPetImage: { [weak self] state, id in self?.pickCustomPetImage(state, id) ?? false },
+                          onAddPet: { [weak self] entry in await self?.addCustomPet(for: entry) },
+                          onPickPetImage: { [weak self] state, id in await self?.pickCustomPetImage(state, id) ?? false },
                           onDeletePet: { [weak self] id in self?.deleteCustomPet(id) },
                           onPetError: { [weak self] error in self?.customPetFailed(error) },
                           onAgyInstallGuide: { [weak self] in
@@ -374,7 +393,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                           onRefresh: { [weak self] entry in self?.refresh(entry) },
                           onUpdate: { [weak self] in self?.installUpdate() },
                           onUpdateRecheck: { [weak self] in self?.updater.recheck() },
-                          onHeight: { [weak self] height in self?.setPanelHeight(height) },
+                          onHeight: { [weak state] height in state?.measure(height) },
                           onQuit: { [weak self] in self?.quit() })
     }
 
@@ -447,8 +466,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     private var panelHeight: CGFloat = 420
 
     /// 把面板窗口调到页面的自然高度。开着时用 ease-out 平滑伸缩（页脚贴着底边跟着走），藏着时直接设好
-    private func setPanelHeight(_ natural: CGFloat) {
-        let target = min(ceil(natural), state.maxHeight.isFinite ? state.maxHeight : natural)
+    private func setPanelHeight(_ target: CGFloat) {
         guard target > 40, abs(target - panelHeight) > 0.5 else { return }
         panelHeight = target
         let size = NSSize(width: 340, height: target)
@@ -875,13 +893,11 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         if state.activeEntries != active { state.activeEntries = active }
         let paused = popover.isShown || floatingPanel?.isVisible == true || menuTracking
         guard let target = ActiveService.target(enabled: settings.autoFollowActive, paused: paused,
-                                                manualElapsed: manualAt.map { ProcessInfo.processInfo.systemUptime - $0 },
+                                                manualElapsed: settings.lastManualSelection.map { ProcessInfo.processInfo.systemUptime - $0 },
                                                 lastActive: lastActive, lastStart: lastStart,
                                                 current: settings.officialPetChoice.entry, now: now)
         else { return }
-        autoSwitching = true
-        settings.selectOfficialEntry(target)
-        autoSwitching = false
+        settings.selectOfficialEntry(target, manually: false)
     }
 
     /// 刷新按钮：Claude / agy 马上用官方 CLI 重读（两次之间至少 30 秒），Codex 重读本机日志
@@ -898,12 +914,11 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         case .claude: manualRefresh(.claude, claudeMonitor)
         case .antigravity: manualRefresh(.antigravity, agyMonitor)
         case .codex:
-            usageStore?.refreshNow()
-            // 重读本机日志在后台队列里很快做完（日志一写入本来也会更新）：等刷新按钮转完一圈再报现在的读数
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                guard let self else { return }
-                let snapshot = self.usageStore?.snapshot(for: .codex)
-                self.showNotice(.codexReloaded(officialAt: snapshot?.hasData == true ? snapshot?.officialAt : nil, now: Date()))
+            guard let usageStore, !state.manualRefreshing.contains(.codex) else { return }
+            state.manualRefreshing.insert(.codex)
+            usageStore.reloadCodex { [weak self] notice in
+                self?.state.manualRefreshing.remove(.codex)
+                self?.showNotice(notice)
             }
         }
         updateUsage()
@@ -1130,24 +1145,30 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    private func addCustomPet(for entry: OfficialQuotaEntry) {
-        guard let url = pickImage() else { return }
+    private func addCustomPet(for entry: OfficialQuotaEntry) async {
+        guard !Task.isCancelled, !customPets.isImporting, let url = pickImage() else { return }
         do {
-            let pet = try customPets.add(from: url)
+            let image = try await customPets.prepareForImport(url)
+            guard state.page == .settings, !Task.isCancelled else { return }
+            let pet = try customPets.add(image, named: url.deletingPathExtension().lastPathComponent)
             guard let choice = OfficialPetChoice.custom(pet.id, for: entry) else { return }
             settings.selectOfficialPet(choice)
             state.settingsFamily = entry
             state.page = .customPet(choice)  // 接着就能调取景、配别的状态
-        } catch { customPetFailed(error) }
+        } catch {
+            if !Task.isCancelled { customPetFailed(error) }
+        }
     }
 
-    private func pickCustomPetImage(_ petState: PetState, _ id: String) -> Bool {
-        guard let url = pickImage() else { return false }
+    private func pickCustomPetImage(_ petState: PetState, _ id: String) async -> Bool {
+        guard !Task.isCancelled, !customPets.isImporting, let url = pickImage() else { return false }
         do {
-            try customPets.setImage(url, state: petState, of: id)
+            let image = try await customPets.prepareForImport(url)
+            guard case .customPet(let choice) = state.page, choice.customID == id, !Task.isCancelled else { return false }
+            try customPets.setImage(image, state: petState, of: id)
             return true
         } catch {
-            customPetFailed(error)
+            if !Task.isCancelled { customPetFailed(error) }
             return false
         }
     }
@@ -1166,6 +1187,10 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             message(tr("这张图打不开", "Can’t open this picture"),
                     tr("文件可能损坏，或者不是支持的图片格式。换一张 PNG、JPEG 或 HEIC 试试。",
                        "The file may be damaged or in an unsupported format. Try a PNG, JPEG or HEIC."))
+        } else if case CustomPetStore.Failure.libraryUnavailable = error {
+            message(tr("图库暂时无法写入", "Pet library unavailable"),
+                    tr("图库不完整或已被改动。请检查文件或恢复备份，回到设置页重试。",
+                       "The library is incomplete or has changed. Check the files or restore a backup, then retry in Settings."))
         } else {
             message(tr("没能保存", "Couldn’t save"),
                     tr("写入本机文件夹失败，刚才的改动没有生效。请检查磁盘空间后再试。",

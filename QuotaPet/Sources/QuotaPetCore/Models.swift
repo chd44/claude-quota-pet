@@ -198,6 +198,8 @@ public struct UsageSnapshot: Equatable, Sendable {
     public var notes: [String]
     /// 一点数据都没有时为 false（宠物会显示疑惑）
     public var hasData: Bool
+    /// 本次扫描只读到了一部分，已有读数可显示，但不表示刷新成功。
+    public var readIncomplete = false
     /// 实时估算的换算率（演示模式等没有时为 nil）
     public var estimation: EstimationInfo?
 

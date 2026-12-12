@@ -151,7 +151,7 @@ public enum ClaudeUsageParser {
 
     /// 「4:20am (Australia/Sydney)」「Nov 22 at 10am (Australia/Sydney)」「Nov 22, 10am (…)」「Jan 2, 2027, 9am (…)」：按面板写的时区换算。
     /// 新版 CLI 会在时区后面接进度说明（如「 · day 3 of 7」「 · 2h of 5h」），认到时区为止，后面的不管。
-    /// 只有钟点时取下一次；没有年份时取最近的将来。认不出、或不在合理范围（一周多一点以内）就是 nil
+    /// 只有钟点时排除刚过去、仍可能留在旧面板上的时间。日期无年份时允许跨年。
     static func resetDate(_ text: String, now: Date) -> Date? {
         let pattern = "^(?:([A-Za-z]{3})[a-z]* ([0-9]{1,2})(?:,? ([0-9]{4}))?(?:,| at|, at) )?([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm) \\(([^)]+)\\)[^()]*$"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
@@ -169,25 +169,41 @@ public enum ClaudeUsageParser {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let today = calendar.dateComponents([.year, .month, .day], from: now)
-        var parts = DateComponents(year: today.year, month: today.month, day: today.day, hour: hour, minute: minute)
-        var result: Date?
-        if let monthName = group(1)?.lowercased().prefix(3), let dayText = group(2) {
-            guard let month = months[String(monthName)], let day = Int(dayText), (1...31).contains(day) else { return nil }
-            parts.month = month
-            parts.day = day
-            let year = group(3).flatMap(Int.init)
-            if let year { parts.year = year }
-            result = calendar.date(from: parts)
-            // 跨年：12 月底看到「Jan 2」（面板写了年份就按它的）
-            if year == nil, let date = result, date < now.addingTimeInterval(-86400) {
-                parts.year = (parts.year ?? 0) + 1
-                result = calendar.date(from: parts)
+        // 夏令时回拨时同一钟点会出现两次；春季跳过的钟点和非法日期不能自动顺延。
+        func times(on day: Date) -> [Date] {
+            let before = calendar.startOfDay(for: day).addingTimeInterval(-1)
+            let clock = DateComponents(hour: hour, minute: minute, second: 0)
+            return [Calendar.RepeatedTimePolicy.first, .last].compactMap { policy in
+                guard let time = calendar.nextDate(after: before, matching: clock, matchingPolicy: .strict, repeatedTimePolicy: policy),
+                      calendar.isDate(time, inSameDayAs: day) else { return nil }
+                return time
             }
-        } else {
-            result = calendar.date(from: parts)
-            if let date = result, date <= now { result = calendar.date(byAdding: .day, value: 1, to: date) }
         }
-        guard let date = result, date > now.addingTimeInterval(-300), date <= now.addingTimeInterval(8 * 86400) else { return nil }
+        let result: Date?
+        if let monthName = group(1)?.lowercased().prefix(3), let dayText = group(2) {
+            guard let month = months[String(monthName)], let day = Int(dayText), let year = today.year else { return nil }
+            // 只有没有写明年份的「年底看到一月」才能跨年。
+            let inferred = year + (today.month == 12 && month == 1 ? 1 : 0)
+            let parts = DateComponents(year: group(3).flatMap(Int.init) ?? inferred, month: month, day: day, hour: 12)
+            guard parts.isValidDate(in: calendar), let date = calendar.date(from: parts) else { return nil }
+            result = times(on: date).filter { $0 > now }.min()
+        } else {
+            // 只写钟点时，最近一个读数有效期内刚过去的重置也可能是昨天深夜。
+            let cutoff = now.addingTimeInterval(-ClaudeUsageReading.freshFor)
+            if !calendar.isDate(cutoff, inSameDayAs: now), times(on: cutoff).contains(where: { $0 >= cutoff }) {
+                return nil
+            }
+            let matches = times(on: now)
+            if let next = matches.filter({ $0 > now }).min() {
+                result = next
+            } else {
+                // 刚过重置时，只有钟点并不能确定下一次是明天。保留百分比，等待下一次官方读数。
+                guard let last = matches.max(), last < cutoff,
+                      let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) else { return nil }
+                result = times(on: tomorrow).min()
+            }
+        }
+        guard let date = result, date > now, date <= now.addingTimeInterval(8 * 86400) else { return nil }
         return date
     }
 }
@@ -209,20 +225,21 @@ extension ClaudeUsageReading {
         let windows = self.windows.map { window -> UsageWindow in
             let (id, title, duration) = Self.describe(window.kind)
             let lookback: TimeInterval = duration > 86400 ? 86400 : 1800
-            // 读数之后已经过了重置时间：新窗口还没有用量
-            if let reset = window.resetsAt, now >= reset {
+            // 也要防止旧版缓存里有早于本次读数的重置时间。
+            let resetAt = window.resetsAt.flatMap { $0 > checkedAt ? $0 : nil }
+            if let reset = resetAt, now >= reset {
                 return UsageWindow(id: id, title: title, duration: duration, percent: 0, burnLookback: lookback)
             }
-            let start = window.resetsAt?.addingTimeInterval(-duration)
+            let start = resetAt?.addingTimeInterval(-duration)
             let series = (history + [self]).compactMap { reading -> UsageSample? in
                 guard reading.status == .available, reading.checkedAt <= now,
                       let same = reading.windows.first(where: { $0.kind == window.kind }),
-                      Self.sameWindow(same.resetsAt, window.resetsAt) else { return nil }
+                      Self.sameWindow(same.resetsAt, resetAt) else { return nil }
                 return UsageSample(time: reading.checkedAt, value: same.usedPercent)
             }.sorted { $0.time < $1.time }
             return UsageWindow(id: id, title: title, duration: duration, percent: window.usedPercent,
                                official: window.usedPercent, officialAt: checkedAt,
-                               startedAt: start, resetsAt: window.resetsAt, scheduleKnown: window.resetsAt != nil,
+                               startedAt: start, resetsAt: resetAt, scheduleKnown: resetAt != nil,
                                burnPerHour: start.flatMap { CodexProvider.burn(series, windowStart: $0, lookback: lookback, now: now) },
                                burnLookback: lookback)
         }

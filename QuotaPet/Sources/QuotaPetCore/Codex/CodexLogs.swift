@@ -170,6 +170,8 @@ public final class CodexLogScanner {
     /// 按「时间 + 额度桶」去重：对话归档时文件会从 sessions 挪到 archived_sessions，同一条读数会再读到一次
     private var readings: [String: CodexRateReading] = [:]
     public private(set) var trackedFiles = 0
+    /// 与保留的历史读数分开。部分文件不可读时仍可显示其它读数，但本轮不能报告完整刷新。
+    private(set) var readIncomplete = false
 
     public init(home: URL = CodexLogScanner.defaultHome, retention: TimeInterval = 31 * 86400,
                 rejected: CodexRejectedRecords = CodexRejectedRecords(), clock: @escaping () -> Date = { Date() }) {
@@ -181,16 +183,26 @@ public final class CodexLogScanner {
 
     /// 读取新增内容，返回保留期内的全部读数（按时间排序）
     public func refresh(now: Date = Date()) -> [CodexRateReading] {
+        readIncomplete = false
         let cutoff = now.addingTimeInterval(-retention)
         readNow = now
         dropFuture(now)  // 先丢掉已经在未来的，需要的话这一轮就把相关会话重读
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         var files: [(url: URL, size: UInt64, modified: Date)] = []
         for directory in directories {
+            do {
+                // 新安装或从未归档时目录可能尚不存在。
+                _ = try FileManager.default.attributesOfItem(atPath: directory.path)
+            } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { continue }
+            catch { readIncomplete = true; continue }
             guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys),
-                                                              options: [.skipsHiddenFiles]) else { continue }
+                    options: [.skipsHiddenFiles], errorHandler: { [weak self] _, _ in
+                        self?.readIncomplete = true
+                        return true
+                    }) else { readIncomplete = true; continue }
             for case let url as URL in walker where url.pathExtension == "jsonl" {
-                guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+                guard let values = try? url.resourceValues(forKeys: keys) else { readIncomplete = true; continue }
+                guard values.isRegularFile == true else { continue }
                 let modified = values.contentModificationDate ?? .distantPast
                 if cursors[url.path] == nil, modified < cutoff { continue }  // 很久没动过的文件不用读
                 files.append((url, UInt64(values.fileSize ?? 0), modified))
@@ -205,34 +217,40 @@ public final class CodexLogScanner {
         for file in files.sorted(by: { $0.modified > $1.modified }) {  // 新的先读
             let path = file.url.path
             seen.insert(path)
-            defer { modifiedAt[path] = file.modified }
             if cursors[path] == nil, let base, file.modified < base {
                 // 第一次见到、里面的读数又比起点还早：用不上，只从末尾往后跟（接着旧对话聊时会追加）。
                 // 还原、导入的文件会保留旧的修改时间，里面却可能有刚发生的记录：末尾一段核对一遍
+                guard checkTail(of: file.url, size: file.size, readings: false) else { readIncomplete = true; continue }
                 cursors[path] = LineCursor(offset: file.size, identityOf: file.url)
-                checkTail(of: file.url, size: file.size, readings: false)
+                modifiedAt[path] = file.modified
                 continue
             }
             if let cursor = cursors[path], cursor.offset == file.size, let seen = modifiedAt[path], seen != file.modified,
                cursor.matches(file.url) {
                 // 大小没变、修改时间变了，文件还是原来那个：原地等长改写，游标看不出来，末尾一段重新核对。
                 // 换成了另一个等长的文件（原子替换）：不能拿旧会话的分类读新文件的末尾，交给下面从头读
-                checkTail(of: file.url, size: file.size, readings: true)
+                guard checkTail(of: file.url, size: file.size, readings: true) else { readIncomplete = true; continue }
             }
             var cursor = cursors[path] ?? LineCursor()
             // 文件被换掉（原子替换、重写）：旧会话的状态（是不是子代理、有没有开始记录）不再适用
-            cursor.readAppended(from: file.url, size: file.size, onReset: { self.fileStates[path] = nil }) { line in
+            let complete = cursor.readAppended(from: file.url, size: file.size, onReset: { self.fileStates[path] = nil }) { line in
                 if let reading = ingest(line: line, file: path), reading.isMain, reading.time <= horizon, base.map({ reading.time > $0 }) ?? true {
                     base = reading.time
                 }
             }
             cursors[path] = cursor
+            if complete { modifiedAt[path] = file.modified } else { readIncomplete = true }
         }
-        cursors = cursors.filter { seen.contains($0.key) }
-        fileStates = fileStates.filter { seen.contains($0.key) || $0.key.isEmpty }
-        modifiedAt = modifiedAt.filter { seen.contains($0.key) }
+        // 枚举失败时不能把暂时不可见的文件当作已删除，否则恢复后会重复扫描整个会话。
+        if !readIncomplete {
+            cursors = cursors.filter { seen.contains($0.key) }
+            fileStates = fileStates.filter { seen.contains($0.key) || $0.key.isEmpty }
+            modifiedAt = modifiedAt.filter { seen.contains($0.key) }
+        }
         trackedFiles = cursors.count
         readings = readings.filter { $0.value.time >= cutoff }
+        // 归档迁移等操作可能让两个目录暂时都看不到文件。缓存还能显示，不能报本轮读取成功。
+        if files.isEmpty, !readings.isEmpty { readIncomplete = true }
         let recent = now.addingTimeInterval(-Self.activityRetention)
         activity = activity.filter { $0.key >= recent }
         starts = starts.filter { $0.key >= recent }
@@ -302,8 +320,9 @@ public final class CodexLogScanner {
 
     /// 重新核对文件末尾一段（最多 tailCheck 字节，从第一个完整行开始），重复的记录自然去重。
     /// readings = false 时只取活动时间（还原的旧文件：额度读数照旧不从旧文件里补）
-    private func checkTail(of url: URL, size: UInt64, readings: Bool) {
-        guard size > 0, let handle = try? FileHandle(forReadingFrom: url) else { return }
+    private func checkTail(of url: URL, size: UInt64, readings: Bool) -> Bool {
+        guard size > 0 else { return true }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         // 末尾那段看不到文件开头：先看第一行是不是子代理会话的 session_meta
         if fileStates[url.path] == nil, (try? handle.seek(toOffset: 0)) != nil, let head = try? handle.read(upToCount: 64 << 10),
@@ -311,13 +330,15 @@ public final class CodexLogScanner {
             ingest(line: Data(head[..<newline]), file: url.path, readings: false)
         }
         let start = size > UInt64(Self.tailCheck) ? size - UInt64(Self.tailCheck) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, var data = try? handle.read(upToCount: Int(size - start)) else { return }
+        guard (try? handle.seek(toOffset: start)) != nil, var data = try? handle.read(upToCount: Int(size - start)),
+              data.count == Int(size - start) else { return false }
         if start > 0, let newline = data.firstIndex(of: 0x0A) { data = Data(data[data.index(after: newline)...]) }
         var lineStart = data.startIndex
         while let newline = data[lineStart...].firstIndex(of: 0x0A) {
             ingest(line: Data(data[lineStart..<newline]), file: url.path, readings: readings)
             lineStart = data.index(after: newline)
         }
+        return true
     }
 
     @discardableResult

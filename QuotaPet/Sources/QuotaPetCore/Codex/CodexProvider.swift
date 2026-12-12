@@ -28,6 +28,7 @@ public final class CodexProvider: UsageProvider, @unchecked Sendable {
                              notes: [tr("Codex 最近一次记下官方总额度读数是\(ago)。超过 1 小时的读数不当作现在的额度；本机 Codex 下次在日志里记下总额度时会更新，也可以在官方页面查看。",
                                         "Codex last recorded an overall quota reading \(ago). Readings older than an hour aren’t treated as current usage; it updates when Codex on this Mac next records the overall quota in its logs, or check the official page.")],
                              hasData: false)
+        expired.readIncomplete = snapshot.readIncomplete
         expired.lastStartAt = snapshot.lastStartAt
         return expired
     }
@@ -79,6 +80,7 @@ public final class CodexProvider: UsageProvider, @unchecked Sendable {
             // 只有个别模型的记录：说总额度缺数据，不拿它们凑
             var empty = UsageSnapshot(provider: .codex, windows: [], generatedAt: now, lastActiveAt: activeAt,
                                       notes: [all.isEmpty ? Self.missingNote : Self.mainMissingNote], hasData: false)
+            empty.readIncomplete = scanner.readIncomplete
             empty.lastStartAt = startAt
             return empty
         }
@@ -92,6 +94,7 @@ public final class CodexProvider: UsageProvider, @unchecked Sendable {
         // 百分比只用总额度读数；最近一次使用另算（没带额度的那轮也算），至少不早于最近一次读数
         var snapshot = UsageSnapshot(provider: .codex, windows: windows, generatedAt: now, officialAt: latest.time,
                                      lastActiveAt: max(activeAt ?? latest.time, latest.time), notes: notes)
+        snapshot.readIncomplete = scanner.readIncomplete
         snapshot.lastStartAt = startAt
         return snapshot
     }

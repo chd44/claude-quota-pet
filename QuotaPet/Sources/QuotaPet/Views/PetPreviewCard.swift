@@ -13,6 +13,7 @@ struct PetPreviewCard: View {
     var isCustom = false
     /// 先放第几张（渲染预览图用）
     var start = 0
+    var avatar: SwipeCatcher.Target?
 
     @State private var step = 0
     /// 手动翻了几次：翻过后先停一会儿再接着自动播
@@ -47,7 +48,7 @@ struct PetPreviewCard: View {
             .shadow(color: .black.opacity(0.22), radius: 10, y: 4))
         .background {
             if states.count > 1 {
-                SwipeCatcher { steps in
+                SwipeCatcher(avatar: avatar) { steps in
                     step += steps
                     swipes += 1
                 }
@@ -118,7 +119,8 @@ struct PetPreviewCard: View {
             .padding(.vertical, 9)
             .padding(.horizontal, 7)
         }
-        .frame(height: 234)
+        // 自定义形象刚好少一张图时，英文提示可能占三行。
+        .frame(minHeight: 234)
     }
 
     private func row(_ item: Int) -> some View {

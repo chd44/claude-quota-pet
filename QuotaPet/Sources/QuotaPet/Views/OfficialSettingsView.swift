@@ -11,16 +11,18 @@ struct OfficialSettingsView: View {
     var stateArt: (OfficialPetChoice, PetState) -> NSImage?
     var onShellSetup: () -> Void
     /// 加一个自定义形象（给正在看的这家）、编辑某个自定义形象
-    var onAddPet: (OfficialQuotaEntry) -> Void
+    var onAddPet: (OfficialQuotaEntry) async -> Void
     var onEditPet: (OfficialPetChoice) -> Void
     /// 正在运行的版本号（Info.plist）；直接 swift run 没有 Info.plist 时为 nil，显示「开发版本」
     var appVersion: String?
     var onBack: () -> Void
     /// 形象卡片正在看哪家的形象；只是翻看，点了某个形象才真的跟过去
     @State private var family: OfficialQuotaEntry
+    @State private var addingFor: OfficialQuotaEntry?
     /// 鼠标停在哪个头像上，和正在显示预览卡片的那款（停一小会儿才出来，头像之间移动时直接换）
     @State private var hovered: OfficialPetChoice?
     @State private var previewed: OfficialPetChoice?
+    @State private var previewAvatar = SwipeCatcher.Target()
     /// 鼠标在预览卡片里
     @State private var overCard = false
     /// 鼠标还在形象那张卡片里（可能只是从一个头像移到另一个）
@@ -30,7 +32,7 @@ struct OfficialSettingsView: View {
     private let previewStart: Int
 
     init(settings: AppSettings, customPets: CustomPetStore, stateArt: @escaping (OfficialPetChoice, PetState) -> NSImage?,
-         onShellSetup: @escaping () -> Void = {}, onAddPet: @escaping (OfficialQuotaEntry) -> Void = { _ in },
+         onShellSetup: @escaping () -> Void = {}, onAddPet: @escaping (OfficialQuotaEntry) async -> Void = { _ in },
          onEditPet: @escaping (OfficialPetChoice) -> Void = { _ in }, appVersion: String? = AppUpdater.currentVersion,
          family: OfficialQuotaEntry? = nil, previewing: OfficialPetChoice? = nil, previewStart: Int = 0, onBack: @escaping () -> Void) {
         self.settings = settings
@@ -64,14 +66,15 @@ struct OfficialSettingsView: View {
             .padding(.bottom, 2)
 
             SettingsCard { pets }
+                .disabled(customPets.isImporting)
                 .onHover { overPets = $0 }
                 // 盖在下面的设置上，不挤动布局。从头像下沿到卡片之间也算在卡片里，鼠标移过去的路上不会收起
                 .overlay {
                     GeometryReader { card in
-                        if let previewed {
+                        if let previewed, isAvailable(previewed) {
                             Button(action: closePreview) {  // 想点被盖住的设置：点一下卡片就收起
                                 PetPreviewCard(style: settings.petPreview, name: label(previewed), states: states(of: previewed),
-                                               crossfade: previewed.style == nil, isCustom: previewed.customID != nil, start: previewStart)
+                                               crossfade: previewed.style == nil, isCustom: previewed.customID != nil, start: previewStart, avatar: previewAvatar)
                                     .id(previewed.rawValue)  // 换一款就从头放
                                     .fixedSize(horizontal: false, vertical: true)
                                     .padding(.top, SettingsCardMetrics.verticalPadding + 6)
@@ -86,15 +89,35 @@ struct OfficialSettingsView: View {
                     }
                 }
                 .zIndex(1)
+                .task(id: addingFor) {
+                    guard let entry = addingFor else { return }
+                    await onAddPet(entry)
+                    addingFor = nil
+                }
                 .task(id: hovered?.rawValue ?? (overCard ? "card" : overPets ? "pets" : "")) {
                     if hovered == nil, overCard { return }  // 鼠标在卡片里：一直留着
                     // 第一次停一下才出来；出来后在头像间移动很快就换，留一点时间让鼠标路过别的头像去卡片。
                     // 没停在头像上但还在这张卡片里，多等一会儿，免得经过头像之间的空隙时闪；真离开了就马上收
                     let delay = hovered == nil ? (overPets ? 0.3 : 0.05) : previewed == nil ? 0.25 : 0.1
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || hovered.map({ !isAvailable($0) }) == true { return }
                     withAnimation(hovered == nil ? Self.closeFade : .easeOut(duration: 0.14)) { previewed = hovered }
                 }
+
+            if let issue = customPets.issue {
+                HStack {
+                    warning(issue == .unavailable
+                            ? tr("图库无法完整读取，已暂停写入。请检查文件或恢复备份后重试。",
+                                 "The pet library couldn’t be read in full. Check the files or restore a backup, then retry.")
+                            : tr("部分旧图片已被锁定或替换，未自动删除。请核对文件后重试。",
+                                 "Some files were locked or replaced and weren’t deleted. Check them and retry."))
+                    Button(tr("重试", "Retry")) {
+                        closePreview()
+                        customPets.reload()
+                        customPets.reconcileSelection(in: settings)
+                    }.controlSize(.small)
+                }
+            }
 
             SettingsCard {
                 SettingRow(tr("悬停预览", "Hover preview"),
@@ -194,6 +217,11 @@ struct OfficialSettingsView: View {
             ForEach(OfficialQuotaEntry.allCases, id: \.self) { Text($0.tabName).tag($0) }
         }
         .pickerStyle(.segmented)
+        .onChange(of: family) { _, _ in
+            hovered = nil
+            overCard = false
+            previewed = nil
+        }
         .labelsHidden()
         let remembered = settings.officialSelection.choice(for: family)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
@@ -202,6 +230,9 @@ struct OfficialSettingsView: View {
                                   isFollowed: choice == settings.officialPetChoice) {
                     settings.selectOfficialPet(choice)
                 }
+                .background {
+                    if choice == previewed { SwipeCatcher.Avatar(target: previewAvatar) }
+                }
                 .overlay(alignment: .topTrailing) {
                     if choice.customID != nil, choice == remembered || choice == hovered { editBadge(choice) }
                 }
@@ -209,7 +240,7 @@ struct OfficialSettingsView: View {
                     if inside { hovered = choice } else if hovered == choice { hovered = nil }
                 }
             }
-            Button { onAddPet(family) } label: {
+            Button { addingFor = family } label: {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .aspectRatio(1, contentMode: .fit)
@@ -217,9 +248,14 @@ struct OfficialSettingsView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(customPets.issue == .unavailable)
             .help(tr("用自己的图片当宠物", "Use your own picture as a pet"))
             .accessibilityLabel(tr("添加自定义形象", "Add a custom pet"))
         }
+    }
+
+    private func isAvailable(_ choice: OfficialPetChoice) -> Bool {
+        choice.entry == family && (choice.customID.map { customPets.pet($0) != nil } ?? true)
     }
 
     private func closePreview() {
@@ -243,6 +279,7 @@ struct OfficialSettingsView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .disabled(customPets.issue == .unavailable)
         .offset(x: 4, y: -4)
         .accessibilityLabel(tr("编辑 \(label(choice))", "Edit \(label(choice))"))
     }
