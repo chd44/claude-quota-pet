@@ -65,31 +65,31 @@ do {
         check(choice.isAntigravity && choice.style == nil, "agy 每款都属于专属家族")
         // 0.4.1 stores the visible choice and the remembered agy choice separately.
         var restored = OfficialPetSelection(choice: OfficialPetChoice(rawValue: "witch")!,
-                                            claudeStyle: .witch, codexStyle: .hanfu,
-                                            antigravityChoice: OfficialPetChoice(rawValue: raw)!)
+                                            claude: OfficialPetChoice(rawValue: "witch")!, codex: OfficialPetChoice(rawValue: "hanfu")!,
+                                            antigravity: OfficialPetChoice(rawValue: raw)!)
         restored.select(entry: .antigravity)
         check(restored.choice.rawValue == raw && restored.choice == choice,
               "0.4.1 独立记住的 agy 槽位升级后保持相同选择")
         let prefix = ["", "pilot-", "gardener-"][index]
         check(choice.menuFile == "agy/\(prefix)menu.png" && choice.panelFile == "agy/\(prefix)panel.png", "agy 每款使用自己的双图")
-        var saved = OfficialPetSelection(choice: choice, claudeStyle: .witch, codexStyle: .hanfu)
+        var saved = OfficialPetSelection(choice: choice, claude: OfficialPetChoice(rawValue: "witch")!, codex: OfficialPetChoice(rawValue: "hanfu")!)
         saved.select(entry: .claude)
-        saved = OfficialPetSelection(choice: saved.choice, claudeStyle: saved.claudeStyle,
-                                     codexStyle: saved.codexStyle, antigravityChoice: saved.antigravityChoice)
+        saved = OfficialPetSelection(choice: saved.choice, claude: saved.choice(for: .claude),
+                                     codex: saved.choice(for: .codex), antigravity: saved.choice(for: .antigravity))
         saved.select(entry: .antigravity)
         check(saved.choice == choice, "agy 离开并重启后恢复自己的上次款式")
         saved.select(entry: .codex)
-        check(saved.choice.style == .hanfu && saved.claudeStyle == .witch, "三款 agy 不覆盖另外两家款式")
+        check(saved.choice.style == .hanfu && saved.choice(for: .claude).style == .witch, "三款 agy 不覆盖另外两家款式")
     }
     let agy = OfficialPetChoice(rawValue: "agy")!
     check(agy.isAntigravity && agy.style == nil, "agy 不借用 Claude 或 Codex 的款式")
     check(agy.menuFile == "agy/menu.png" && agy.panelFile == "agy/panel.png", "agy 菜单栏与面板各用专属资源")
     check(OfficialPetChoice(rawValue: "invalid") == nil, "损坏的选择交给设置默认值处理")
-    var selection = OfficialPetSelection(choice: OfficialPetChoice(rawValue: "witch")!, claudeStyle: .classic, codexStyle: .hanfu)
+    var selection = OfficialPetSelection(choice: OfficialPetChoice(rawValue: "witch")!, claude: OfficialPetChoice(rawValue: "classic")!, codex: OfficialPetChoice(rawValue: "hanfu")!)
     selection.select(entry: .antigravity)
-    check(selection.choice.isAntigravity && selection.claudeStyle == .witch, "点 agy 保留上回 Claude 款式")
+    check(selection.choice.isAntigravity && selection.choice(for: .claude).style == .witch, "点 agy 保留上回 Claude 款式")
     selection = OfficialPetSelection(choice: OfficialPetChoice(rawValue: selection.choice.rawValue)!,
-                                     claudeStyle: selection.claudeStyle, codexStyle: selection.codexStyle)
+                                     claude: selection.choice(for: .claude), codex: selection.choice(for: .codex))
     selection.select(entry: .codex)
     check(selection.choice.style == .hanfu, "重启后点 Codex 恢复它上回汉服款式")
     selection.select(entry: .antigravity)
@@ -98,10 +98,64 @@ do {
     selection.select(OfficialPetChoice(rawValue: "geek")!)
     selection.select(entry: .antigravity)
     selection.select(entry: .codex)
-    check(selection.choice.style == .geek && selection.claudeStyle == .witch, "手选普通款只更新它所属家的选择")
+    check(selection.choice.style == .geek && selection.choice(for: .claude).style == .witch, "手选普通款只更新它所属家的选择")
 
 }
 
+// 设置页的悬停预览：自带的每款都有全部样子、互不重复
+for choice in OfficialQuotaEntry.allCases.flatMap(OfficialPetChoice.builtIn(for:)) {
+    for panel in [true, false] {
+        let files = PetState.allCases.map { choice.file(state: $0, panel: panel) }
+        check(Set(files).count == PetState.allCases.count, "\(choice.rawValue) 的 12 种样子各用一张图")
+        check(files.allSatisfy { file in PaintedArt.root.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(file).path) } ?? false },
+              "\(choice.rawValue) 的预览图都在")
+    }
+}
+check(PetMood.allCases.allSatisfy { PetState(rawValue: $0.rawValue)?.mood == $0 }, "每种心情都在预览里")
+
+// 自定义形象：编号合法、分得清是哪家的、不被当成 agy、重启后还在、删掉后换回自带的
+do {
+    for entry in OfficialQuotaEntry.allCases {
+        let custom = OfficialPetChoice.custom("ab12", for: entry)!
+        check(custom.entry == entry && custom.customID == "ab12", "自定义形象记得是给哪家选的")
+        check(!custom.isAntigravity && custom.style == nil && custom.reactionFile(state: "poke", panel: true) == nil, "自定义形象不套用 agy 的图")
+        check(OfficialPetChoice(rawValue: custom.rawValue) == custom, "自定义形象重启后还原")
+        check(custom.file(mood: .tired, panel: true) == OfficialPetChoice.builtIn(for: entry)[0].file(mood: .tired, panel: true),
+              "自定义图丢了用这家第一款顶上")
+        var selection = OfficialPetSelection(choice: custom, claude: OfficialPetChoice(rawValue: "witch")!)
+        check(selection.choice(for: entry) == custom, "这家记住自定义形象")
+        let other: OfficialQuotaEntry = entry == .claude ? .codex : .claude
+        let kept = selection.choice(for: other)
+        selection.forget(customID: "zz99")
+        check(selection.choice == custom, "删别的自定义形象不影响")
+        selection.forget(customID: "ab12")
+        check(selection.choice == OfficialPetChoice.builtIn(for: entry)[0], "删掉后这家换回第一款，不跳去别家")
+        check(selection.choice(for: other) == kept, "别家记住的形象不变")
+    }
+    for bad in ["custom-claude-", "custom-claude-../x", "custom-claude-AB", "custom-claude-a b", "custom-other-ab12", "custom-ab12"] {
+        check(OfficialPetChoice(rawValue: bad) == nil, "不合法的自定义编号不认：\(bad)")
+    }
+    check(OfficialPetSelection(choice: .antigravity, claude: OfficialPetChoice.custom("ab12", for: .codex)).choice(for: .claude).style == .classic,
+          "存错家的形象用这家第一款")
+}
+
+// 自定义图片的取景：始终是正方形、不超出原图；图跟着手走
+do {
+    let tall = CGSize(width: 600, height: 1000), wide = CGSize(width: 1000, height: 600)
+    check(PetCrop.initial(for: tall).rect(in: tall) == CGRect(x: 0, y: 0, width: 600, height: 600), "竖图默认取上面")
+    check(PetCrop.initial(for: wide).rect(in: wide) == CGRect(x: 200, y: 0, width: 600, height: 600), "横图默认居中")
+    for size in [tall, wide, CGSize(width: 300, height: 300)] {
+        for crop in [PetCrop(x: -5, y: 9, zoom: 0.1), PetCrop(x: 1, y: 0, zoom: 99), PetCrop(x: .nan, y: .infinity, zoom: .nan), PetCrop(x: 0.3, y: 0.6, zoom: 2)] {
+            let rect = crop.rect(in: size)
+            check(abs(rect.width - rect.height) < 0.001 && rect.width > 0 && CGRect(origin: .zero, size: size).insetBy(dx: -0.001, dy: -0.001).contains(rect),
+                  "取景框是正方形、在原图里面")
+        }
+    }
+    let start = PetCrop(x: 0.5, y: 0.5, zoom: 2)
+    let moved = start.dragged(by: CGSize(width: 10, height: -10), viewSide: 100, in: tall)
+    check(abs(moved.rect(in: tall).minX - (start.rect(in: tall).minX - 30)) < 0.001 && abs(moved.rect(in: tall).minY - (start.rect(in: tall).minY + 30)) < 0.001,
+          "往右上拖，图跟着往右上走")
+}
 
 // Official entries never substitute a local percentage for an account dashboard.
 do {

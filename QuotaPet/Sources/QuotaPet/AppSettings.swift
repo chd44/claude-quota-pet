@@ -24,23 +24,23 @@ final class AppSettings: ObservableObject {
     @Published var officialPetChoice: OfficialPetChoice {
         didSet { defaults.set(officialPetChoice.rawValue, forKey: Keys.officialPetStyle) }
     }
-    /// Preserve the last ordinary style when visiting the agy official entry.
-    private var officialClaudePetStyle: PetStyle {
-        didSet { defaults.set(officialClaudePetStyle.rawValue, forKey: Keys.officialClaudePetStyle) }
+    /// 每家记住的形象（自带的或自定义的），看别家时不丢
+    private var officialClaudePet: OfficialPetChoice {
+        didSet { defaults.set(officialClaudePet.rawValue, forKey: Keys.officialClaudePetStyle) }
     }
 
-    private var officialCodexPetStyle: PetStyle {
-        didSet { defaults.set(officialCodexPetStyle.rawValue, forKey: Keys.officialCodexPetStyle) }
+    private var officialCodexPet: OfficialPetChoice {
+        didSet { defaults.set(officialCodexPet.rawValue, forKey: Keys.officialCodexPetStyle) }
     }
 
-    private var officialAntigravityPetChoice: OfficialPetChoice {
-        didSet { defaults.set(officialAntigravityPetChoice.rawValue, forKey: Keys.officialAntigravityPetChoice) }
+    private var officialAntigravityPet: OfficialPetChoice {
+        didSet { defaults.set(officialAntigravityPet.rawValue, forKey: Keys.officialAntigravityPetChoice) }
     }
 
     /// 现在跟着哪家，以及每家记住的形象
     var officialSelection: OfficialPetSelection {
-        OfficialPetSelection(choice: officialPetChoice, claudeStyle: officialClaudePetStyle, codexStyle: officialCodexPetStyle,
-                             antigravityChoice: officialAntigravityPetChoice)
+        OfficialPetSelection(choice: officialPetChoice, claude: officialClaudePet, codex: officialCodexPet,
+                             antigravity: officialAntigravityPet)
     }
 
     func selectOfficialPet(_ choice: OfficialPetChoice) {
@@ -55,10 +55,17 @@ final class AppSettings: ObservableObject {
         saveOfficialSelection(selection)
     }
 
+    /// 删掉自定义形象时调用：用着它的几家换回自己的第一款
+    func forgetCustomPet(_ id: String) {
+        var selection = officialSelection
+        selection.forget(customID: id)
+        saveOfficialSelection(selection)
+    }
+
     private func saveOfficialSelection(_ selection: OfficialPetSelection) {
-        officialClaudePetStyle = selection.claudeStyle
-        officialCodexPetStyle = selection.codexStyle
-        officialAntigravityPetChoice = selection.antigravityChoice
+        officialClaudePet = selection.choice(for: .claude)
+        officialCodexPet = selection.choice(for: .codex)
+        officialAntigravityPet = selection.choice(for: .antigravity)
         officialPetChoice = selection.choice
     }
 
@@ -158,15 +165,14 @@ final class AppSettings: ObservableObject {
             ?? OfficialPetChoice(rawValue: defaults.string(forKey: Keys.petStyle) ?? "")
             ?? OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!
         officialPetChoice = initialOfficialPet
+        func saved(_ key: String) -> OfficialPetChoice? { OfficialPetChoice(rawValue: defaults.string(forKey: key) ?? "") }
         let initialOfficialSelection = OfficialPetSelection(choice: initialOfficialPet,
-            claudeStyle: PetStyle(rawValue: defaults.string(forKey: Keys.officialClaudePetStyle) ?? "")
-                ?? PetStyle(rawValue: defaults.string(forKey: Keys.petStyle) ?? "") ?? .classic,
-            codexStyle: PetStyle(rawValue: defaults.string(forKey: Keys.officialCodexPetStyle) ?? "")
-                ?? PetStyle(rawValue: defaults.string(forKey: Keys.codexPetStyle) ?? "") ?? .dragon,
-            antigravityChoice: OfficialPetChoice(rawValue: defaults.string(forKey: Keys.officialAntigravityPetChoice) ?? "") ?? .antigravity)
-        officialClaudePetStyle = initialOfficialSelection.claudeStyle
-        officialCodexPetStyle = initialOfficialSelection.codexStyle
-        officialAntigravityPetChoice = initialOfficialSelection.antigravityChoice
+            claude: saved(Keys.officialClaudePetStyle) ?? saved(Keys.petStyle),
+            codex: saved(Keys.officialCodexPetStyle) ?? saved(Keys.codexPetStyle),
+            antigravity: saved(Keys.officialAntigravityPetChoice))
+        officialClaudePet = initialOfficialSelection.choice(for: .claude)
+        officialCodexPet = initialOfficialSelection.choice(for: .codex)
+        officialAntigravityPet = initialOfficialSelection.choice(for: .antigravity)
         codexPetStyle = PetStyle(rawValue: defaults.string(forKey: Keys.codexPetStyle) ?? "")
             .flatMap { PetStyle.codexChoices.contains($0) ? $0 : nil } ?? PetStyle.codexChoices[0]
         showCodex = defaults.bool(forKey: Keys.showCodex)

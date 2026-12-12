@@ -48,6 +48,12 @@ agy 的额度以 Gemini 组为准（`AgyQuotaPresentation.primaryWindow`：这�
 
 `scripts/agy-asset-names.sh` 是打包、归档检查与 CI fixture 共用的唯一清单：三款前缀（空、`pilot-`、`gardener-`）× `menu` / `panel` × 中性或 `energetic` / `tired` / `exhausted` / `sleeping` 后缀，共 30 张必需 PNG；`--optional` 列出 42 张可补充的状态图，有就打包，没有不报错。例如 `pilot-menu-tired.png`。`build-app.sh` 按共享清单显式复制至 App 的 `Contents/Resources/Pets/agy/`，不复制参考图或其他中间产物。`check-release-archive.sh` 在解压后的最终 zip 中检查 30 图存在且格式为 PNG，agy 目录拒绝其他文件，旧形象的 portrait/icon 文件规则保留。发包时还需核对源图与包内图的 SHA-256 一致，并在图形会话查看三款菜单栏和面板实际显示，以及切换服务后是否恢复所选款式。此处版本与图形验收不代表已发布。
 
+## 设置页与自定义形象
+
+设置页 `OfficialSettingsView` 每项一行，说明文字收进 ⓘ（`InfoMark`），只有报错和等系统批准才直接写出来。鼠标停在头像上时，`PetStatesCard` 盖在下面的设置上列出这款的全部 `PetState`（十种心情 + 被戳到、闹别扭）；它不接收鼠标、也不用嵌套弹窗，所以不会来回闪。
+
+自定义形象的选择值是 `custom-<claude|codex|agy>-<编号>`：形象三家共用，前缀记下是给哪家选的。`OfficialPetChoice.isAntigravity` 只指 agy 自带的三款，判断是哪家一律用 `entry`。图片和取景由 `CustomPetStore` 存在 `~/Library/Application Support/QuotaPet/CustomPets`（`pets.json` + `<编号>-<状态>.png`，最长边 1024 像素，重新编码时去掉元数据），显示时按 `PetCrop` 裁成正方形。没配图的状态用默认图，图丢了用这家第一款顶上。预览和测试只用临时文件夹，不读本机用户加的图片。
+
 ## 启动方式
 
 正常模式由 `OfficialMenuController` 管理：左键弹出 `OfficialOverviewView`（沿用旧总览的布局与 `UsageBar` 进度条），右键弹出操作菜单；图标不可见时 `reveal()` 改用当前屏幕的浮动面板。面板切换条 `OfficialTabs` 整条只有一颗胶囊：点击直接落位，拖动时按磁吸曲线跟手、过交界轻震，松手停在最近的那家；开了全键盘控制时各格可用 Tab 聚焦，空格 / 回车切换，左右方向键换到相邻那家。三家共用 `RefreshButton`（点了至少转一圈，读取中一直转）；刷新按钮只在点了之后、这次读取结束前转圈（`OfficialPanelState.manualRefreshing`），后台自动读取不转；点刷新的结果由 `RefreshNotice`（QuotaPetCore）判定，在页脚停 4 秒：Claude / agy 要点击之后读到可用读数才算已刷新，30 秒内重复点会提示还要等几秒，Codex 报日志里读数的时间。可用 `swift run QuotaPet --render-official-previews <dir>` 渲染合成读数的面板预览。桌面联动在「宠物菜单 → 启动方式」主动开启，需要时由用户在系统登录项中批准后台助手；成功启用新方式后会关闭旧登录项，待批准时可单独关闭旧选项。

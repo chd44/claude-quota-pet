@@ -124,10 +124,43 @@ enum OfficialPreviews {
             L10n.language = language
             let lang = language == .zhHans ? "" : "-\(language.rawValue)"
             let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
-            for dark in [false, true] {
-                let view = OfficialSettingsView(settings: settings, artwork: artwork, appVersion: "0.4.15", onBack: {})
-                PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
-                                      to: dir.appendingPathComponent("official-settings\(lang)\(dark ? "-dark" : "").png"))
+            L10n.language = language  // 新建设置时会按系统语言重设一次
+            // 自定义形象：临时文件夹里放自带的图当样例，不读本机用户加的图片
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("QuotaPetPreview-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = CustomPetStore(directory: folder)
+            var sample: OfficialPetChoice?
+            if let art = PaintedArt.root?.appendingPathComponent("agy"),
+               let pet = try? store.add(from: art.appendingPathComponent("gardener-panel.png")) {
+                try? store.setImage(art.appendingPathComponent("gardener-panel-sleeping.png"), state: .sleeping, of: pet.id)
+                try? store.rename(pet.id, to: tr("小花", "Flora"))
+                sample = .custom(pet.id, for: .codex)
+            }
+            let empty = CustomPetStore(directory: nil)
+            // 后面几张是鼠标停在某个头像上时的样子
+            let pages: [(String, OfficialPetChoice?)] = [
+                ("official-settings", nil),
+                ("official-settings-hover", OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!),
+                ("official-settings-hover-agy", .antigravity),
+                ("official-settings-hover-custom", sample),
+            ]
+            for (name, previewing) in pages {
+                for dark in [false, true] {
+                    let store = previewing?.customID == nil ? empty : store
+                    let view = OfficialSettingsView(settings: settings, customPets: store,
+                                                    stateArt: { choice, state in
+                                                        choice.customID.map { store.image($0, state) } ?? stateArt(choice, state)
+                                                    }, appVersion: "0.4.15",
+                                                    family: previewing?.entry, previewing: previewing, onBack: {})
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
+                                          to: dir.appendingPathComponent("\(name)\(lang)\(dark ? "-dark" : "").png"))
+                }
+            }
+            if let id = sample?.customID {
+                for dark in [false, true] {
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(CustomPetEditor(store: store, id: id, onBack: {}), dark: dark),
+                                          to: dir.appendingPathComponent("official-custom-pet\(lang)\(dark ? "-dark" : "").png"))
+                }
             }
         }
         print("正常模式面板预览图已写入 \(dir.path)")
@@ -180,6 +213,12 @@ enum OfficialPreviews {
                         burnLookback: 86400),
         ], generatedAt: now, officialAt: read, lastActiveAt: read, notes: [])
         return [claude, codex]
+    }
+
+    static func stateArt(_ choice: OfficialPetChoice, _ state: PetState) -> NSImage? {
+        let file = choice.file(state: state, panel: true)
+        guard OfficialMenuController.artExists(file) else { return nil }
+        return PaintedArt.root.flatMap { NSImage(contentsOf: $0.appendingPathComponent(file)) }
     }
 
     static func artwork(_ choice: OfficialPetChoice, _ mood: PetMood) -> NSImage {

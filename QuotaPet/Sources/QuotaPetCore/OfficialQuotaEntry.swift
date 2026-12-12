@@ -1,7 +1,7 @@
 import Foundation
 
 /// Destinations for end users. These URLs are opened in the browser only on demand.
-public enum OfficialQuotaEntry: CaseIterable {
+public enum OfficialQuotaEntry: CaseIterable, Sendable {
     case claude, codex, antigravity
 
     public var url: URL {

@@ -203,7 +203,9 @@ struct OfficialOverviewView: View {
                                 refreshing: entry == .antigravity ? querying : refreshing, now: now)
         let tint = known == nil ? Color(nsColor: .systemGray) : Level.mood(mood)
         // agy 反应帧真有图时才换（缺图、登记过的坏图就留在心情图上，不做淡入淡出）
-        let agyShown = choice.isAntigravity ? agyFrame.flatMap { frame in pokeArtwork(choice, frame.state).map { (frame.state, $0) } } : nil
+        // 自定义形象也走这条路：配了对应状态的图才换
+        let stateImages = choice.style == nil
+        let agyShown = stateImages ? agyFrame.flatMap { frame in pokeArtwork(choice, frame.state).map { (frame.state, $0) } } : nil
         let agyKey = agyShown?.0 ?? mood.rawValue
         return HStack(alignment: .top, spacing: 12) {
             Button {
@@ -211,7 +213,7 @@ struct OfficialOverviewView: View {
                 pokedLine = reply.line
                 // 只放当前这款的反应：Claude / Codex 用动画表，agy 用状态图，绝不沿用上一只宠物的表情
                 reaction = choice.style.map { PetSprites.reaction(for: mood, style: $0, annoyed: reply.annoyed) } ?? []
-                agyReaction = choice.isAntigravity ? OfficialPetChoice.agyReaction(for: mood, annoyed: reply.annoyed) : []
+                agyReaction = stateImages ? OfficialPetChoice.agyReaction(for: mood, annoyed: reply.annoyed) : []
                 reactionFrame = nil
                 agyFrame = nil
                 pokes += 1
@@ -225,17 +227,17 @@ struct OfficialOverviewView: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .id(choice.isAntigravity ? "\(choice.rawValue)-\(agyKey)" : choice.rawValue)
+                        .id(stateImages ? "\(choice.rawValue)-\(agyKey)" : choice.rawValue)
                         .transition(.opacity)
                 }
-                .animation(choice.isAntigravity ? .easeInOut(duration: 0.18) : nil, value: agyKey)
+                .animation(stateImages ? .easeInOut(duration: 0.18) : nil, value: agyKey)
                     .frame(width: 96, height: 96)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(tint.opacity(0.13)))
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(PokeStyle())
             .focusable(false)  // 开了键盘导航时，别让面板一打开焦点框就落在宠物上
-            .help(tr("戳戳她 · \(choice.label)", "Give her a poke · \(choice.label)"))
+            .help(choice.customID == nil ? tr("戳戳她 · \(choice.label)", "Give her a poke · \(choice.label)") : tr("戳一下", "Poke"))
             .accessibilityLabel(tr("戳一下宠物", "Poke the pet"))
             .task(id: "\(pokes)-\(choice.rawValue)") {  // 换了宠物就取消正在播的反应
                 // 播完反应表情回到平时；那句话留到 pokeLineDuration。又戳一下时这个任务会被取消，别把新的那句清掉

@@ -296,7 +296,8 @@ func checkAgyPanelWindows() {
     check(PetStyle.claudeChoices.allSatisfy { OfficialPetChoice(rawValue: $0.rawValue)!.entry == .claude }, "Claude 形象属于 Claude 页")
     check(PetStyle.codexChoices.allSatisfy { OfficialPetChoice(rawValue: $0.rawValue)!.entry == .codex }, "Codex 形象属于 Codex 页")
     for entry in OfficialQuotaEntry.allCases {
-        var selection = OfficialPetSelection(choice: .antigravity, claudeStyle: .witch, codexStyle: .hanfu)
+        var selection = OfficialPetSelection(choice: .antigravity, claude: OfficialPetChoice(rawValue: "witch")!,
+                                             codex: OfficialPetChoice(rawValue: "hanfu")!)
         selection.select(entry: entry)
         check(selection.choice.entry == entry, "切换页签后宠物跟着这家，并沿用这家记住的形象")
     }

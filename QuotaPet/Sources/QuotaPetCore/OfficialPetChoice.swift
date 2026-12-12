@@ -6,21 +6,54 @@ public struct OfficialPetChoice: RawRepresentable, Equatable, Sendable {
     public let rawValue: String
 
     public init?(rawValue: String) {
-        guard ["agy", "agy-aurora", "agy-stargazer"].contains(rawValue) || PetStyle(rawValue: rawValue) != nil else { return nil }
+        guard Self.antigravityRawValues.contains(rawValue) || PetStyle(rawValue: rawValue) != nil
+                || Self.customParts(rawValue) != nil else { return nil }
         self.rawValue = rawValue
     }
 
     public static let antigravity = OfficialPetChoice(rawValue: "agy")!
-    public static let antigravityChoices = ["agy", "agy-aurora", "agy-stargazer"].map { OfficialPetChoice(rawValue: $0)! }
-    public var isAntigravity: Bool { style == nil }
+    private static let antigravityRawValues = ["agy", "agy-aurora", "agy-stargazer"]
+    public static let antigravityChoices = antigravityRawValues.map { OfficialPetChoice(rawValue: $0)! }
+    /// agy 自带的三款（用 agy 的状态图）。用户给 agy 选的自定义形象不算，看是哪家用 entry
+    public var isAntigravity: Bool { Self.antigravityRawValues.contains(rawValue) }
+
+    // 用户自己加的形象：custom-<哪家>-<编号>。同一个形象三家都能用，选的时候记下是给哪家选的
+    private static let customPrefixes: [(OfficialQuotaEntry, String)] =
+        [(.claude, "custom-claude-"), (.codex, "custom-codex-"), (.antigravity, "custom-agy-")]
+    public static func custom(_ id: String, for entry: OfficialQuotaEntry) -> OfficialPetChoice? {
+        OfficialPetChoice(rawValue: customPrefixes.first { $0.0 == entry }!.1 + id)
+    }
+    /// 编号只许是小写字母和数字：它也是图片的文件名
+    public static func isCustomID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 32 && id.allSatisfy { $0.isASCII && ($0.isNumber || $0.isLowercase) }
+    }
+    private static func customParts(_ raw: String) -> (entry: OfficialQuotaEntry, id: String)? {
+        for (entry, prefix) in customPrefixes where raw.hasPrefix(prefix) {
+            let id = String(raw.dropFirst(prefix.count))
+            return isCustomID(id) ? (entry, id) : nil
+        }
+        return nil
+    }
+    /// 自定义形象的编号；自带的形象是 nil
+    public var customID: String? { Self.customParts(rawValue)?.id }
     /// The service whose panel page and menu-bar pet this choice belongs to.
     public var entry: OfficialQuotaEntry {
+        if let custom = Self.customParts(rawValue) { return custom.entry }
         guard let style else { return .antigravity }
         return PetStyle.claudeChoices.contains(style) ? .claude : .codex
     }
     public var style: PetStyle? { PetStyle(rawValue: rawValue) }
+    /// 这家自带的几款，设置页按这个顺序排
+    public static func builtIn(for entry: OfficialQuotaEntry) -> [OfficialPetChoice] {
+        switch entry {
+        case .claude: return PetStyle.claudeChoices.map { OfficialPetChoice(rawValue: $0.rawValue)! }
+        case .codex: return PetStyle.codexChoices.map { OfficialPetChoice(rawValue: $0.rawValue)! }
+        case .antigravity: return antigravityChoices
+        }
+    }
     public var label: String {
         if let style { return style.label }
+        if customID != nil { return tr("自定义", "Custom") }
         switch rawValue {
         case "agy-aurora": return tr("反重力飞行员", "Zero-G Pilot")
         case "agy-stargazer": return tr("绣球花匠", "Hydrangea Gardener")
@@ -36,7 +69,12 @@ public struct OfficialPetChoice: RawRepresentable, Equatable, Sendable {
         default: return "agy/"
         }
     }
+    /// 自定义形象的图不在 Resources/Pets 里；这里给的是图丢了时顶上的：这家的第一款
     public var menuFile: String {
+        if customID != nil { return Self.builtIn(for: entry)[0].menuFile }
+        return builtInMenuFile
+    }
+    private var builtInMenuFile: String {
         style.map { PetSprites.frames(for: .normal, style: $0)[0].icon.file } ?? "\(antigravityFilePrefix)menu.png"
     }
     /// Unknown and neutral readings deliberately keep the original artwork.
@@ -118,6 +156,7 @@ public struct OfficialPetChoice: RawRepresentable, Equatable, Sendable {
     }
     /// 按这家自己的读数算出的心情取图：Claude / Codex 用动画表里这个心情的第一帧，agy 用它的额度状态图
     public func file(mood: PetMood, panel: Bool) -> String {
+        if customID != nil { return Self.builtIn(for: entry)[0].file(mood: mood, panel: panel) }
         if let style {
             let frame = PetSprites.frames(for: mood, style: style)[0]
             return (panel ? frame.portrait : frame.icon).file
@@ -125,39 +164,41 @@ public struct OfficialPetChoice: RawRepresentable, Equatable, Sendable {
         return panel ? panelFile(mood: mood) : menuFile(mood: mood)
     }
     public var panelFile: String {
-        style.map { PetSprites.frames(for: .normal, style: $0)[0].portrait.file } ?? "\(antigravityFilePrefix)panel.png"
+        if customID != nil { return Self.builtIn(for: entry)[0].panelFile }
+        return style.map { PetSprites.frames(for: .normal, style: $0)[0].portrait.file } ?? "\(antigravityFilePrefix)panel.png"
     }
 }
 
-/// Remembers each provider's ordinary pet across agy visits and application relaunches.
+/// Remembers each provider's pet across visits to the others and application relaunches.
 public struct OfficialPetSelection: Sendable {
     public private(set) var choice: OfficialPetChoice
-    public private(set) var claudeStyle: PetStyle
-    public private(set) var codexStyle: PetStyle
-    public private(set) var antigravityChoice: OfficialPetChoice
+    private var remembered: [OfficialQuotaEntry: OfficialPetChoice] = [:]
 
-    public init(choice: OfficialPetChoice, claudeStyle: PetStyle, codexStyle: PetStyle, antigravityChoice: OfficialPetChoice = .antigravity) {
+    /// 给的形象不属于那一家（比如设置被改坏了）就用那家的第一款
+    public init(choice: OfficialPetChoice, claude: OfficialPetChoice? = nil, codex: OfficialPetChoice? = nil,
+                antigravity: OfficialPetChoice? = nil) {
         self.choice = choice
-        self.claudeStyle = PetStyle.claudeChoices.contains(claudeStyle) ? claudeStyle : .classic
-        self.codexStyle = PetStyle.codexChoices.contains(codexStyle) ? codexStyle : .dragon
-        self.antigravityChoice = antigravityChoice.isAntigravity ? antigravityChoice : .antigravity
+        for (entry, pet) in [(OfficialQuotaEntry.claude, claude), (.codex, codex), (.antigravity, antigravity)] {
+            if let pet, pet.entry == entry { remembered[entry] = pet }
+        }
         select(choice)
     }
 
+    /// 这家记住的形象
+    public func choice(for entry: OfficialQuotaEntry) -> OfficialPetChoice {
+        remembered[entry] ?? OfficialPetChoice.builtIn(for: entry)[0]
+    }
+
     public mutating func select(_ choice: OfficialPetChoice) {
-        if let style = choice.style {
-            if PetStyle.claudeChoices.contains(style) { claudeStyle = style }
-            else { codexStyle = style }
-        }
-        if choice.isAntigravity { antigravityChoice = choice }
+        remembered[choice.entry] = choice
         self.choice = choice
     }
 
-    public mutating func select(entry: OfficialQuotaEntry) {
-        switch entry {
-        case .antigravity: select(antigravityChoice)
-        case .claude: select(OfficialPetChoice(rawValue: claudeStyle.rawValue)!)
-        case .codex: select(OfficialPetChoice(rawValue: codexStyle.rawValue)!)
-        }
+    public mutating func select(entry: OfficialQuotaEntry) { select(choice(for: entry)) }
+
+    /// 删掉了一个自定义形象：用着它的几家都换回自己的第一款，现在跟着哪家不变
+    public mutating func forget(customID: String) {
+        remembered = remembered.filter { $0.value.customID != customID }
+        if choice.customID == customID { select(entry: choice.entry) }
     }
 }

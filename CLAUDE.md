@@ -40,7 +40,7 @@ QuotaPet 启动后立即通过官方 CLI 的交互式 `/usage` 读取 agy 和 Cl
 
 ## 隐私与维护
 
-仓库公开。不要读取真实日志/凭据来做测试，不提交 `.jsonl`、真实截图、邮箱或本机路径；使用合成 fixtures。保留 `.githooks` 隐私检查，不使用 `--no-verify` 绕过。发包前验证最终 archive 不含真实数据及本机路径。
+仓库公开。不要读取真实日志/凭据来做测试，不提交 `.jsonl`、真实截图、邮箱或本机路径；使用合成 fixtures。用户自己加的宠物图片只存本机 `~/Library/Application Support/QuotaPet/CustomPets`（重新编码去掉元数据、不记原路径、不上传），测试和预览不读它，也不提交。保留 `.githooks` 隐私检查，不使用 `--no-verify` 绕过。发包前验证最终 archive 不含真实数据及本机路径。
 
 功能、命令与启动设置变化时同步 `README.md`、`README.en.md` 和 `QuotaPet/README.md`。当前用法见[开发说明](QuotaPet/README.md)。旧估算架构与美术工作流请查[历史 CLAUDE.md](https://github.com/chd44/claude-quota-pet/blob/8d155d6/CLAUDE.md)，不要把历史行为当成当前需求。
 

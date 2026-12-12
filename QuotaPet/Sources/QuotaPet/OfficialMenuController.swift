@@ -3,14 +3,17 @@ import ServiceManagement
 import Combine
 import CryptoKit
 import SwiftUI
+import UniformTypeIdentifiers
 import QuotaPetCore
 
 /// 正常模式的菜单栏宠物：左键弹出额度面板（旧版布局），右键 / Control-点按弹出操作菜单。
 /// 数据只来自官方读数：agy 和 Claude 读各自官方 CLI 的 /usage，Codex 读日志里服务器给的 rate_limits。
 @MainActor
 final class OfficialPanelState: ObservableObject {
-    enum Page { case overview, settings }
+    enum Page: Equatable { case overview, settings, customPet(OfficialPetChoice) }
     @Published var page: Page = .overview
+    /// 从编辑页回到设置页时，形象卡片接着看刚才那家
+    var settingsFamily: OfficialQuotaEntry?
     /// Claude / Codex 的官方读数快照
     @Published var usage: [UsageSnapshot] = []
     @Published var reading: AgyQuotaReading?
@@ -42,13 +45,20 @@ final class OfficialPanelState: ObservableObject {
 struct OfficialPanelRoot: View {
     @ObservedObject var state: OfficialPanelState
     @ObservedObject var settings: AppSettings
+    @ObservedObject var customPets: CustomPetStore
     var artwork: (OfficialPetChoice, PetMood) -> NSImage
     var pokeArtwork: (OfficialPetChoice, String) -> NSImage?
+    /// 设置页的头像和悬停预览：这款没有这个样子的图时是 nil
+    var stateArt: (OfficialPetChoice, PetState) -> NSImage?
     var canOpenAntigravity: Bool
     var onSelect: (OfficialQuotaEntry) -> Void
     var onOpenOfficial: (OfficialQuotaEntry) -> Void
     var onOpenAntigravity: () -> Void
     var onShellSetup: () -> Void
+    var onAddPet: (OfficialQuotaEntry) -> Void = { _ in }
+    var onPickPetImage: (PetState, String) -> Bool = { _, _ in false }
+    var onDeletePet: (String) -> Void = { _ in }
+    var onPetError: (Error) -> Void = { _ in }
     var onAgyInstallGuide: () -> Void = {}
     var onAgyCopyStart: () -> Void = {}
     var onClaudeInstallGuide: () -> Void = {}
@@ -81,24 +91,48 @@ struct OfficialPanelRoot: View {
                                      manualRefreshing: state.manualRefreshing.contains(entry),
                                      onRefresh: { onRefresh(entry) },
                                      refreshNotice: state.refreshNotice,
-                                     onMenu: { state.page = .settings }, onQuit: onQuit,
+                                     onMenu: {
+                                         state.settingsFamily = nil
+                                         state.page = .settings
+                                     }, onQuit: onQuit,
                                      pokeArtwork: pokeArtwork,
                                      onPoke: { mood in state.chat.poke(mood: mood, now: Date()) },
                                      update: state.update, onUpdate: onUpdate, onUpdateRecheck: onUpdateRecheck,
                                      pinFooter: true, onHeight: onHeight)
             case .settings:
-                ScrollView {
-                    OfficialSettingsView(settings: settings, artwork: artwork, onShellSetup: onShellSetup,
-                                         onBack: { state.page = .overview })
-                        .background(GeometryReader { Color.clear.preference(key: PanelHeightKey.self, value: $0.size.height) })
+                page {
+                    OfficialSettingsView(settings: settings, customPets: customPets, stateArt: stateArt, onShellSetup: onShellSetup,
+                                         onAddPet: onAddPet,
+                                         onEditPet: { choice in
+                                             state.settingsFamily = choice.entry
+                                             state.page = .customPet(choice)
+                                         },
+                                         family: state.settingsFamily, onBack: { state.page = .overview })
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .onPreferenceChange(PanelHeightKey.self) { onHeight($0) }
+            case .customPet(let choice):
+                let id = choice.customID ?? ""
+                page {
+                    CustomPetEditor(store: customPets, id: id, onPick: { onPickPetImage($0, id) },
+                                    onDelete: {
+                                        state.page = .settings
+                                        onDeletePet(id)
+                                    },
+                                    onError: onPetError, onBack: { state.page = .settings })
+                }
             }
         }
         .frame(width: 340)
         .frame(maxHeight: .infinity, alignment: .top)
         .id(settings.language)  // 换语言时整个面板重建
+    }
+
+    /// 设置、编辑页：可滚动，并把自然高度报给外面
+    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            content().background(GeometryReader { Color.clear.preference(key: PanelHeightKey.self, value: $0.size.height) })
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onPreferenceChange(PanelHeightKey.self) { onHeight($0) }
     }
 }
 
@@ -111,6 +145,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     private var floatingPanel: NSPanel?
     private let state = OfficialPanelState()
     private let settings: AppSettings
+    private let customPets: CustomPetStore
     private let agyMonitor: AgyQuotaMonitor
     /// Claude 的官方读数：选中 Claude 时用官方 Claude Code CLI 的交互式 /usage（安全模式、不给工具）
     private let claudeMonitor: ClaudeQuotaMonitor
@@ -151,6 +186,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
 
     init(settings: AppSettings) {
         self.settings = settings
+        self.customPets = CustomPetStore(directory: settings.allowsSystemActions ? CustomPetStore.defaultDirectory : nil)
         self.agyMonitor = AgyQuotaMonitor(enabled: settings.allowsSystemActions)
         self.claudeMonitor = ClaudeQuotaMonitor(enabled: settings.allowsSystemActions, cacheKey: "lastClaudeUsageReading",
                                                 probe: { await ClaudeQuotaProbe().read() },
@@ -158,6 +194,10 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         self.usageStore = settings.allowsSystemActions
             ? UsageStore(providers: [CodexProvider(rejected: settings.codexRejectedRecords())], settings: settings) : nil
         super.init()
+        // 图片文件夹被手动删了：记着那个形象的几家换回自己的第一款
+        for entry in OfficialQuotaEntry.allCases {
+            if let id = settings.officialSelection.choice(for: entry).customID, customPets.pet(id) == nil { settings.forgetCustomPet(id) }
+        }
         if let button = item.button {
             button.target = self
             button.action = #selector(handleClick(_:))
@@ -176,6 +216,10 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         settings.$officialPetChoice.dropFirst().sink { [weak self] _ in
             // 不是自动跟随切过去的，就是用户自己选的：之后 10 分钟内不自动切走
             if self?.autoSwitching == false { self?.manualAt = ProcessInfo.processInfo.systemUptime }
+            DispatchQueue.main.async { self?.updateImage() }
+        }.store(in: &subscriptions)
+        // 换了图、调了取景、删了形象：菜单栏头像跟着变（@Published 赋值前就通知，等新值落定）
+        customPets.$pets.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateImage() }
         }.store(in: &subscriptions)
         // 重启前每家最近一次「主动开始」：已经跑了很久的长任务重启后仍是「用户最近主动开始的那家」，别家的后台写入抢不走。
@@ -295,19 +339,28 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     }
 
     private func makeRoot() -> OfficialPanelRoot {
-        OfficialPanelRoot(state: state, settings: settings,
-                          artwork: { [weak self] choice, mood in
-                              self?.artwork(file: choice.file(mood: mood, panel: true), points: 96) ?? NSImage()
-                          },
+        OfficialPanelRoot(state: state, settings: settings, customPets: customPets,
+                          artwork: { [weak self] choice, mood in self?.petImage(choice, mood: mood, panel: true) ?? NSImage() },
                           pokeArtwork: { [weak self] choice, state in
-                              guard let self, let file = choice.reactionFile(state: state, panel: true), Self.artExists(file) else { return nil }
+                              guard let self else { return nil }
+                              if let id = choice.customID { return PetState(rawValue: state).flatMap { self.customPets.image(id, $0) } }
+                              guard let file = choice.reactionFile(state: state, panel: true), Self.artExists(file) else { return nil }
                               return self.artwork(file: file, points: 96)
+                          },
+                          stateArt: { [weak self] choice, state in
+                              if let id = choice.customID { return self?.customPets.image(id, state) }
+                              let file = choice.file(state: state, panel: true)
+                              return Self.artExists(file) ? self?.artwork(file: file, points: 96) : nil
                           },
                           canOpenAntigravity: antigravityURL != nil,
                           onSelect: { [weak self] entry in self?.settings.selectOfficialEntry(entry) },
                           onOpenOfficial: { [weak self] entry in self?.open(entry.url) },
                           onOpenAntigravity: { [weak self] in self?.launchAntigravity() },
                           onShellSetup: { [weak self] in self?.shellSetup() },
+                          onAddPet: { [weak self] entry in self?.addCustomPet(for: entry) },
+                          onPickPetImage: { [weak self] state, id in self?.pickCustomPetImage(state, id) ?? false },
+                          onDeletePet: { [weak self] id in self?.deleteCustomPet(id) },
+                          onPetError: { [weak self] error in self?.customPetFailed(error) },
                           onAgyInstallGuide: { [weak self] in
                               self?.startAgySetupWatch()
                               self?.open(AgyCLILocator.installationGuide)
@@ -573,6 +626,17 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             row.state = choice == settings.officialPetChoice ? .on : .off
             row.image = artwork(file: choice.menuFile, points: 22)
         }
+        if !customPets.pets.isEmpty {
+            // 自定义形象三家都能用：在这里选，就给现在跟着的这家用
+            let custom = submenu(tr("自定义", "Custom"), in: appearance)
+            for pet in customPets.pets {
+                guard let choice = OfficialPetChoice.custom(pet.id, for: settings.officialPetChoice.entry) else { continue }
+                let row = action(pet.label, #selector(selectPetStyle(_:)), in: custom)
+                row.representedObject = choice.rawValue
+                row.state = choice == settings.officialPetChoice ? .on : .off
+                row.image = petImage(choice, mood: .normal, panel: false)
+            }
+        }
         let startup = submenu(tr("启动方式", "Startup"), in: menu)
         let desktop = action(tr("随 Claude 或 Codex 桌面端启动", "Start with Claude or Codex desktop"),
                              #selector(toggleDesktop), in: startup)
@@ -616,14 +680,14 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         let now = Date()
         let choice = settings.officialPetChoice
         let entry = choice.entry
-        let presentation = AgyQuotaPresentation(reading: choice.isAntigravity ? agyMonitor.reading : nil, now: now)
+        let presentation = AgyQuotaPresentation(reading: entry == .antigravity ? agyMonitor.reading : nil, now: now)
         let snapshot = state.usage.first { $0.provider == (entry == .claude ? .claude : .codex) }
         let codexStale = entry == .codex && CodexProvider.isStale(snapshot, now: now)
         let mood = codexStale ? .normal : OfficialOverviewView.artMood(entry: entry, snapshot: entry == .antigravity ? nil : snapshot,
                                                 agyReading: agyMonitor.reading, agyHistory: agyMonitor.history,
                                                 refreshing: entry == .antigravity ? agyMonitor.querying : entry == .claude && claudeMonitor.querying,
                                                 now: now)
-        let pet = artwork(file: choice.file(mood: mood, panel: false), points: 22)
+        let pet = petImage(choice, mood: mood, panel: false)
         let text: String?, level: Double, limited: Bool
         if entry == .antigravity {
             text = MenuBarPercent.text(usedPercent: presentation.primaryUsedPercent)
@@ -671,6 +735,12 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         let usable = !OfficialPetChoice.brokenArtDigests.contains(digest)
         digestCache[file] = usable
         return usable
+    }
+
+    /// 某款形象在这个心情下的图。自定义形象没给这个心情配图就用它的默认图；图丢了用这家第一款顶上
+    private func petImage(_ choice: OfficialPetChoice, mood: PetMood, panel: Bool) -> NSImage {
+        if let id = choice.customID, let image = customPets.shown(id, PetState(rawValue: mood.rawValue) ?? .normal, menuBar: !panel) { return image }
+        return artwork(file: choice.file(mood: mood, panel: panel), points: panel ? 96 : 22)
     }
 
     private func artwork(file requested: String, points: CGFloat) -> NSImage {
@@ -1017,6 +1087,66 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         if alert.runModal() == .alertFirstButtonReturn {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(command, forType: .string)
+        }
+    }
+
+    // MARK: - 自定义形象
+
+    /// 弹系统的文件选择窗口。面板平时点到别处就收起，选图期间让它留着，选完还在原来那一页
+    private func pickImage() -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.message = tr("选一张图当宠物，图片只存在这台 Mac 上", "Choose a picture for your pet. It stays on this Mac.")
+        popover.behavior = .applicationDefined
+        defer {
+            popover.behavior = .transient
+            (popover.isShown ? popover.contentViewController?.view.window : floatingPanel)?.makeKey()
+        }
+        NSApp.activate()
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func addCustomPet(for entry: OfficialQuotaEntry) {
+        guard let url = pickImage() else { return }
+        do {
+            let pet = try customPets.add(from: url)
+            guard let choice = OfficialPetChoice.custom(pet.id, for: entry) else { return }
+            settings.selectOfficialPet(choice)
+            state.settingsFamily = entry
+            state.page = .customPet(choice)  // 接着就能调取景、配别的状态
+        } catch { customPetFailed(error) }
+    }
+
+    private func pickCustomPetImage(_ petState: PetState, _ id: String) -> Bool {
+        guard let url = pickImage() else { return false }
+        do {
+            try customPets.setImage(url, state: petState, of: id)
+            return true
+        } catch {
+            customPetFailed(error)
+            return false
+        }
+    }
+
+    private func deleteCustomPet(_ id: String) {
+        do {
+            try customPets.delete(id)
+            settings.forgetCustomPet(id)
+        } catch { customPetFailed(error) }
+    }
+
+    private func customPetFailed(_ error: Error) {
+        popover.behavior = .applicationDefined
+        defer { popover.behavior = .transient }
+        if case CustomPetStore.Failure.unreadable = error {
+            message(tr("这张图打不开", "Can’t open this picture"),
+                    tr("文件可能损坏，或者不是支持的图片格式。换一张 PNG、JPEG 或 HEIC 试试。",
+                       "The file may be damaged or in an unsupported format. Try a PNG, JPEG or HEIC."))
+        } else {
+            message(tr("没能保存", "Couldn’t save"),
+                    tr("写入本机文件夹失败，刚才的改动没有生效。请检查磁盘空间后再试。",
+                       "Writing to this Mac failed, so the change wasn’t applied. Check the free disk space and try again."))
         }
     }
 
