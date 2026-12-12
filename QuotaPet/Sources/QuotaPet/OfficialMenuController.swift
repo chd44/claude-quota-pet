@@ -30,6 +30,9 @@ final class OfficialPanelState: ObservableObject {
     /// Claude 没读到额度时的原因（ClaudeUsageReading.problem）；正在读或读到了时为空
     @Published var claudeStatus = ""
     @Published var runningApps: Set<String> = []
+    @Published var codexResets = CodexResetState()
+    /// 重置卡那一行展开着；面板收起后恢复成收起
+    @Published var resetsExpanded = false
     /// 屏幕限制与页面原高各自变化。切屏或重开时，内容不变也要重新计算。
     private var naturalHeight: CGFloat = 420
     var maxHeight: CGFloat = .infinity { didSet { reportHeight() } }
@@ -117,6 +120,7 @@ struct OfficialPanelRoot: View {
                                      pokeArtwork: pokeArtwork,
                                      onPoke: { mood in state.chat.poke(mood: mood, now: Date()) },
                                      update: state.update, onUpdate: onUpdate, onUpdateRecheck: onUpdateRecheck,
+                                     codexResets: state.codexResets, resetsExpanded: $state.resetsExpanded,
                                      pinFooter: true, onHeight: report)
             case .settings:
                 page(onHeight: report) {
@@ -178,6 +182,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     private let claudeMonitor: ClaudeQuotaMonitor
     /// Codex 的官方读数：只读日志里服务器给的 rate_limits，不估算
     private let usageStore: UsageStore?
+    /// Codex 重置卡：每小时通过官方 Codex CLI 只读查一次。只更新面板那一行，不参与额度、宠物、菜单栏和自动跟随
+    private let codexResetMonitor: CodexResetMonitor?
     /// Claude Code / agy 有没有在干活：只看对话目录的文件事件，不读内容。用来干完活后自动重读额度、跟随正在用的那家
     /// Claude 不算 QuotaPet 自己查额度用的专用目录（按完整的文件夹名，ClaudeQuotaProbe 用的同一个目录）
     private lazy var claudeActivity = ActivityWatch(source: .claude(
@@ -217,6 +223,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                                                 nextChange: { reading, now in reading?.nextChange(after: now) })
         self.usageStore = settings.allowsSystemActions
             ? UsageStore(providers: [CodexProvider(rejected: settings.codexRejectedRecords())], settings: settings) : nil
+        self.codexResetMonitor = settings.allowsSystemActions
+            ? CodexResetMonitor(probe: { await CodexResetProbe.live().read() }) : nil
         super.init()
         customPets.reconcileSelection(in: settings)
         if let button = item.button {
@@ -262,11 +270,24 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                 self?.claudeSetupTimer?.invalidate()
                 self?.agyMonitor.stop()
                 self?.claudeMonitor.stop()
+                self?.codexResetMonitor?.stop()
             }
             settings.$checkForUpdates.dropFirst().sink { [weak self] _ in
                 DispatchQueue.main.async { self?.updater.settingChanged() }
             }.store(in: &subscriptions)
             updater.start()
+        }
+        if let codexResetMonitor {
+            codexResetMonitor.onChange = { [weak self, weak codexResetMonitor] in
+                if let state = codexResetMonitor?.state { self?.state.codexResets = state }
+            }
+            settings.$showCodexResets.dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.codexResetMonitor?.setEnabled(self.settings.showCodexResets)
+                }
+            }.store(in: &subscriptions)
+            codexResetMonitor.setEnabled(settings.showCodexResets)
         }
         usageStore?.$snapshots.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateUsage() }  // @Published 在赋值之前就通知：等新值落定再读
@@ -464,6 +485,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         guard !menuTracking, NSApp.modalWindow == nil else { return }
         floatingPanel?.orderOut(nil)
         state.page = .overview
+        state.resetsExpanded = false
         followActive()  // 面板开着时暂停的切换，收起后马上补上
     }
 
@@ -520,6 +542,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
     /// 下次打开先看额度
     func popoverDidClose(_ notification: Notification) {
         state.page = .overview
+        state.resetsExpanded = false
         DispatchQueue.main.async { [weak self] in self?.followActive() }  // 面板开着时暂停的切换，收起后马上补上
     }
 
@@ -919,6 +942,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         case .claude: manualRefresh(.claude, claudeMonitor)
         case .antigravity: manualRefresh(.antigravity, agyMonitor)
         case .codex:
+            codexResetMonitor?.refreshNow()  // 页脚提示只说日志读数，不等它
             guard let usageStore, !state.manualRefreshing.contains(.codex) else { return }
             state.manualRefreshing.insert(.codex)
             usageStore.reloadCodex { [weak self] notice in
@@ -1222,6 +1246,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         claudeSetupTimer?.invalidate()
         agyMonitor.stop()
         claudeMonitor.stop()
+        codexResetMonitor?.stop()
         settings.pauseDesktopAutoLaunch()
         NSApp.terminate(nil)
     }

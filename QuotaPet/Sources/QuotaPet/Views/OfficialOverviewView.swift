@@ -56,6 +56,9 @@ struct OfficialOverviewView: View {
     var onUpdate: () -> Void = {}
     /// 检查更新被限流、到期后点「重新检查」
     var onUpdateRecheck: () -> Void = {}
+    /// Codex 重置卡（CodexResetMonitor）：只在 Codex 页签的额度卡下面显示
+    var codexResets = CodexResetState()
+    var resetsExpanded: Binding<Bool> = .constant(false)
     /// 渲染预览图时固定「现在」
     var fixedNow: Date?
     /// 面板里用：页脚贴在窗口底边、上面可滚动，并把页面的自然高度报给外面（外面据此平滑伸缩窗口）。预览图不用
@@ -156,6 +159,10 @@ struct OfficialOverviewView: View {
                                       onRetry: onRefresh, onOpen: { onOpenOfficial(.claude) })
                 } else {
                     OfficialEntryCard(entry: entry, reason: snapshot?.notes.first) { onOpenOfficial(entry) }
+                }
+                // 和日志读数是两回事：额度变灰或缺失时照常显示
+                if entry == .codex {
+                    CodexResetRow(state: codexResets, now: now, expanded: resetsExpanded) { onOpenOfficial(.codex) }
                 }
             }
             }

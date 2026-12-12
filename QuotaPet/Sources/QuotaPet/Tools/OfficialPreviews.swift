@@ -120,6 +120,7 @@ enum OfficialPreviews {
                 }
             }
         }
+        renderCodexResets(to: dir, now: now, usage: usage)
         for language in Language.allCases {
             L10n.language = language
             let lang = language == .zhHans ? "" : "-\(language.rawValue)"
@@ -182,6 +183,47 @@ enum OfficialPreviews {
             }
         }
         print("正常模式面板预览图已写入 \(dir.path)")
+    }
+
+    /// Codex 重置卡那一行的各种情况
+    private static func renderCodexResets(to dir: URL, now: Date, usage: [UsageSnapshot]) {
+        func cards(_ count: Int, _ expirations: [Date?]?) -> CodexResetState {
+            CodexResetState(cached: CodexResetCredits(availableCount: count, expirations: expirations,
+                                                      checkedAt: now.addingTimeInterval(-20 * 60)), now: now)
+        }
+        var unknown = CodexResetState()
+        unknown.apply(.failed)
+        let week = now.addingTimeInterval(7 * 86400 + 8 * 3600), later = now.addingTimeInterval(12 * 86400)
+        // Codex 日志读数是 2 小时前的：额度变灰，重置卡不跟着灰
+        let stale = usage.map { snapshot in
+            var snapshot = snapshot
+            if snapshot.provider == .codex { snapshot.officialAt = now.addingTimeInterval(-2 * 3600) }
+            return snapshot
+        }
+        let samples: [(String, CodexResetState, Bool, [UsageSnapshot])] = [
+            ("two", cards(2, [week, later]), false, usage),
+            ("one", cards(1, [week]), false, usage),
+            ("truncated", cards(5, [week, later]), false, usage),
+            ("count-only", cards(2, nil), false, usage),
+            ("no-expiry", cards(2, [nil, nil]), false, usage),
+            ("urgent", cards(2, [now.addingTimeInterval(26 * 3600), week]), false, usage),
+            ("unknown", unknown, false, usage),
+            ("expanded", cards(5, [week, later]), true, usage),
+            ("stale-quota", cards(2, [week, later]), false, stale),
+        ]
+        for language in Language.allCases {
+            L10n.language = language
+            let lang = language == .zhHans ? "" : "-\(language.rawValue)"
+            for (name, resets, expanded, usage) in samples {
+                for dark in [false, true] {
+                    let view = OfficialOverviewView(entry: .codex, choice: OfficialPetChoice(rawValue: PetStyle.dragon.rawValue)!,
+                                                    artwork: artwork, usage: usage, canOpenAntigravity: true,
+                                                    codexResets: resets, resetsExpanded: .constant(expanded), fixedNow: now)
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
+                                          to: dir.appendingPathComponent("official-codex-resets-\(name)\(lang)\(dark ? "-dark" : "").png"))
+                }
+            }
+        }
     }
 
     /// 合成的官方面板：两组各有每周和五小时窗口（agy 1.5.15 起 Argon 并入 Gemini 组，不再单列）

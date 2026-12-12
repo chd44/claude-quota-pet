@@ -153,6 +153,10 @@ struct OfficialSettingsView: View {
                     }
                     .compactMenu()
                 }
+                toggle(tr("显示 Codex 重置卡", "Show Codex resets"),
+                       info: tr("每小时通过官方 Codex CLI 查一次还有几张、何时到期。只查看，不会使用。",
+                                "Checks hourly through the official Codex CLI how many resets you have and when they expire. View only; it never uses one."),
+                       isOn: $settings.showCodexResets)
                 toggle(tr("每天检查新版本", "Check for updates daily"),
                        info: tr("每天向 GitHub 查一次 QuotaPet 的最新版本号，不发送任何本机信息。有新版时面板里出现更新按钮，点了才下载，校验后替换并重新打开。",
                                 "Once a day, asks GitHub for QuotaPet’s latest version number and sends nothing about this Mac. When there’s a new version an update button appears in the panel; it only downloads when you click it, then verifies, replaces and reopens the app."),
