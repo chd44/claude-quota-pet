@@ -67,8 +67,9 @@ struct OfficialPanelRoot: View {
     var onOpenOfficial: (OfficialQuotaEntry) -> Void
     var onOpenAntigravity: () -> Void
     var onShellSetup: () -> Void
-    var onAddPet: (OfficialQuotaEntry) async -> Void = { _ in }
-    var onPickPetImage: (PetState, String) async -> Bool = { _, _ in false }
+    var onChooseImage: () -> URL? = { nil }
+    var onAddPet: (OfficialQuotaEntry, URL) async -> Void = { _, _ in }
+    var onPickPetImage: (PetState, String, URL) async -> Bool = { _, _, _ in false }
     var onDeletePet: (String) -> Void = { _ in }
     var onPetError: (Error) -> Void = { _ in }
     var onAgyInstallGuide: () -> Void = {}
@@ -120,7 +121,7 @@ struct OfficialPanelRoot: View {
             case .settings:
                 page(onHeight: report) {
                     OfficialSettingsView(settings: settings, customPets: customPets, stateArt: stateArt, onShellSetup: onShellSetup,
-                                         onAddPet: onAddPet,
+                                         onChooseImage: onChooseImage, onAddPet: onAddPet,
                                          onEditPet: { choice in
                                              state.settingsFamily = choice.entry
                                              state.page = .customPet(choice)
@@ -130,7 +131,7 @@ struct OfficialPanelRoot: View {
             case .customPet(let choice):
                 let id = choice.customID ?? ""
                 page(onHeight: report) {
-                    CustomPetEditor(store: customPets, id: id, onPick: { await onPickPetImage($0, id) },
+                    CustomPetEditor(store: customPets, id: id, onChooseImage: onChooseImage, onPick: { await onPickPetImage($0, id, $1) },
                                     onDelete: {
                                         state.page = .settings
                                         onDeletePet(id)
@@ -376,8 +377,9 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                           onOpenOfficial: { [weak self] entry in self?.open(entry.url) },
                           onOpenAntigravity: { [weak self] in self?.launchAntigravity() },
                           onShellSetup: { [weak self] in self?.shellSetup() },
-                          onAddPet: { [weak self] entry in await self?.addCustomPet(for: entry) },
-                          onPickPetImage: { [weak self] state, id in await self?.pickCustomPetImage(state, id) ?? false },
+                          onChooseImage: { [weak self] in self?.pickImage() },
+                          onAddPet: { [weak self] entry, url in await self?.addCustomPet(url, for: entry) },
+                          onPickPetImage: { [weak self] state, id, url in await self?.setCustomPetImage(url, state, id) ?? false },
                           onDeletePet: { [weak self] id in self?.deleteCustomPet(id) },
                           onPetError: { [weak self] error in self?.customPetFailed(error) },
                           onAgyInstallGuide: { [weak self] in
@@ -1132,6 +1134,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
 
     /// 弹系统的文件选择窗口。面板平时点到别处就收起，选图期间让它留着，选完还在原来那一页
     private func pickImage() -> URL? {
+        guard !customPets.isImporting else { return nil }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
@@ -1145,8 +1148,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    private func addCustomPet(for entry: OfficialQuotaEntry) async {
-        guard !Task.isCancelled, !customPets.isImporting, let url = pickImage() else { return }
+    private func addCustomPet(_ url: URL, for entry: OfficialQuotaEntry) async {
         do {
             let image = try await customPets.prepareForImport(url)
             guard state.page == .settings, !Task.isCancelled else { return }
@@ -1156,19 +1158,18 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             state.settingsFamily = entry
             state.page = .customPet(choice)  // 接着就能调取景、配别的状态
         } catch {
-            if !Task.isCancelled { customPetFailed(error) }
+            if !Task.isCancelled { customPetFailedLater(error) }
         }
     }
 
-    private func pickCustomPetImage(_ petState: PetState, _ id: String) async -> Bool {
-        guard !Task.isCancelled, !customPets.isImporting, let url = pickImage() else { return false }
+    private func setCustomPetImage(_ url: URL, _ petState: PetState, _ id: String) async -> Bool {
         do {
             let image = try await customPets.prepareForImport(url)
             guard case .customPet(let choice) = state.page, choice.customID == id, !Task.isCancelled else { return false }
             try customPets.setImage(image, state: petState, of: id)
             return true
         } catch {
-            if !Task.isCancelled { customPetFailed(error) }
+            if !Task.isCancelled { customPetFailedLater(error) }
             return false
         }
     }
@@ -1178,6 +1179,13 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             try customPets.delete(id)
             settings.forgetCustomPet(id)
         } catch { customPetFailed(error) }
+    }
+
+    /// 从异步任务里报错用这个：提示框是模态的，直接弹会占住主队列，读数更新要等用户关掉提示框才继续
+    private func customPetFailedLater(_ error: Error) {
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated { self?.customPetFailed(error) }
+        }
     }
 
     private func customPetFailed(_ error: Error) {
