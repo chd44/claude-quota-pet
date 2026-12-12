@@ -486,7 +486,7 @@ grep -rnE 'ResetCredit/consume|excludeResetCreditDetails|supportsLunaReserve' So
   - 没有残留的 `codex app-server --disable plugins` 进程；
   - `~/Library/Application Support/QuotaPet/CodexResetCheck` 仍是空的（CLI 登录后如果往里写东西，下次查询会被拒绝，一直显示没读到）；
   - 桌面端和终端 `codex` 都还是登录状态。
-- [ ] **步骤 5：** 在设置里关掉开关，这一行消失；再打开，重新出现。
+- [ ] **步骤 5：** 在设置里关掉开关，这一行消失；再打开，重新出现。另外在查询途中关开关、合盖各两次，确认没有残留进程，桌面端和终端 `codex` 仍是登录状态（取消会直接结束 CLI，可能正赶上它在刷新令牌）。
 - [ ] **步骤 6：** 第二天再确认一次登录状态，因为令牌刷新不一定当场发生。
 
 张数变了或掉了登录：立即关掉开关，停止，不合并、不发布，把现象告诉用户。
