@@ -167,6 +167,18 @@ enum OfficialPreviews {
                     PreviewRenderer.write(PreviewRenderer.renderInWindow(CustomPetEditor(store: store, id: id, onBack: {}), dark: dark),
                                           to: dir.appendingPathComponent("official-custom-pet\(lang)\(dark ? "-dark" : "").png"))
                 }
+                // 默认图丢了：设置页显示问号，编辑页可以重新选图或删除
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent("\(id)-normal.png"))
+                for dark in [false, true] {
+                    let settingsPage = OfficialSettingsView(settings: settings, customPets: store,
+                                                            stateArt: { choice, state in
+                                                                choice.customID.map { store.image($0, state) } ?? stateArt(choice, state)
+                                                            }, appVersion: "0.4.15", family: .codex, onBack: {})
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(settingsPage, dark: dark),
+                                          to: dir.appendingPathComponent("official-settings-missing\(lang)\(dark ? "-dark" : "").png"))
+                    PreviewRenderer.write(PreviewRenderer.renderInWindow(CustomPetEditor(store: store, id: id, onBack: {}), dark: dark),
+                                          to: dir.appendingPathComponent("official-custom-pet-missing\(lang)\(dark ? "-dark" : "").png"))
+                }
             }
         }
         print("正常模式面板预览图已写入 \(dir.path)")

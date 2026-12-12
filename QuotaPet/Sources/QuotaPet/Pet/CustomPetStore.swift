@@ -266,8 +266,13 @@ final class CustomPetStore: ObservableObject {
         return image
     }
 
+    /// 默认图丢了或打不开。记录照样留着：重新选图、删除，或者把原文件放回来都行
+    func isMissing(_ id: String) -> Bool { pet(id) != nil && image(id, .normal) == nil }
+
     func shown(_ id: String, _ state: PetState, menuBar: Bool = false) -> NSImage? {
-        image(id, state, menuBar: menuBar) ?? (state == .normal ? nil : image(id, .normal, menuBar: menuBar))
+        // 默认图没了就整个换成内置形象，免得两个角色混着出现
+        guard !isMissing(id) else { return nil }
+        return image(id, state, menuBar: menuBar) ?? (state == .normal ? nil : image(id, .normal, menuBar: menuBar))
     }
 
     /// 裁出取景框，画成 points 大小的 2 倍图

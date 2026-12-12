@@ -363,7 +363,9 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                           artwork: { [weak self] choice, mood in self?.petImage(choice, mood: mood, panel: true) ?? NSImage() },
                           pokeArtwork: { [weak self] choice, state in
                               guard let self else { return nil }
-                              if let id = choice.customID { return PetState(rawValue: state).flatMap { self.customPets.image(id, $0) } }
+                              if let id = choice.customID {
+                                  return self.customPets.isMissing(id) ? nil : PetState(rawValue: state).flatMap { self.customPets.image(id, $0) }
+                              }
                               guard let file = choice.reactionFile(state: state, panel: true), Self.artExists(file) else { return nil }
                               return self.artwork(file: file, points: 96)
                           },
@@ -674,7 +676,8 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             let custom = submenu(tr("自定义", "Custom"), in: appearance)
             for pet in customPets.pets {
                 guard let choice = OfficialPetChoice.custom(pet.id, for: settings.officialPetChoice.entry) else { continue }
-                let row = action(pet.label, #selector(selectPetStyle(_:)), in: custom)
+                let row = action(customPets.isMissing(pet.id) ? tr("\(pet.label)（图片丢失）", "\(pet.label) (picture missing)") : pet.label,
+                                 #selector(selectPetStyle(_:)), in: custom)
                 row.representedObject = choice.rawValue
                 row.state = choice == settings.officialPetChoice ? .on : .off
                 row.image = petImage(choice, mood: .normal, panel: false)

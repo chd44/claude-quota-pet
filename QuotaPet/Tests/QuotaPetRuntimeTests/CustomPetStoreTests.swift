@@ -105,7 +105,9 @@ final class CustomPetStoreTests: XCTestCase {
 
         let pet = try store.add(from: picture("a.jpg", width: 100, height: 100, top: red, bottom: red))
         try FileManager.default.removeItem(at: storeFolder.appendingPathComponent("\(pet.id)-normal.png"))
-        XCTAssertTrue(CustomPetStore(directory: storeFolder).pets.isEmpty, "图被手动删了就不列出来")
+        let again = CustomPetStore(directory: storeFolder)
+        XCTAssertEqual(again.pets, [pet], "图被手动删了仍保留记录，等用户补图或删除")
+        XCTAssertTrue(again.isMissing(pet.id))
     }
 
     func testSettingsRememberAndForgetCustomPet() throws {
@@ -233,21 +235,97 @@ extension CustomPetStoreTests {
         XCTAssertNotNil(store.image(pet.id, .normal))
     }
 
-    func testMissingPictureBlocksDestructiveRewriteUntilRestored() throws {
+    /// 缺一张默认图只影响那个形象。别的照常增删改，缺图的记录原样留着，文件回来就恢复
+    func testMissingPictureOnlyIsolatesThatPet() throws {
+        let store = CustomPetStore(directory: storeFolder)
+        let source = try picture("red.jpg", width: 60, height: 80, top: red, bottom: red)
+        let lost = try store.add(from: source), kept = try store.add(from: source)
+        try store.setImage(source, state: .sleeping, of: lost.id)
+        try store.setCrop(PetCrop(x: 0.5, y: 0.5, zoom: 3), state: .normal, of: lost.id)
+        let record = try XCTUnwrap(store.pet(lost.id))
+        let url = storeFolder.appendingPathComponent("\(lost.id)-normal.png")
+        let saved = try Data(contentsOf: url)
+        try FileManager.default.removeItem(at: url)
+
+        // 开着的时候丢、重启后再看，都一样
+        for relaunched in [false, true] {
+            let current = relaunched ? CustomPetStore(directory: storeFolder) : store
+            XCTAssertNil(current.issue)
+            XCTAssertTrue(current.isMissing(lost.id))
+            XCTAssertFalse(current.isMissing(kept.id))
+            XCTAssertNil(current.shown(lost.id, .normal))
+            XCTAssertNil(current.shown(lost.id, .sleeping), "默认图没了就整个换成内置形象，不混着显示两个角色")
+            try current.rename(kept.id, to: "改名")
+            let added = try current.add(from: source)
+            try current.delete(added.id)
+            XCTAssertEqual(current.pet(lost.id), record, "改别的形象不能动缺图那条记录")
+        }
+        let reopened = CustomPetStore(directory: storeFolder)
+        XCTAssertEqual(reopened.pets.map(\.id), [lost.id, kept.id])
+        XCTAssertEqual(reopened.pet(lost.id), record)
+
+        try saved.write(to: url)
+        reopened.reload()
+        XCTAssertFalse(reopened.isMissing(lost.id))
+        XCTAssertEqual(reopened.pet(lost.id)?.crops["normal"]?.zoom, 3)
+        XCTAssertGreaterThan(try center(reopened.image(lost.id, .normal)).redComponent, 0.9)
+    }
+
+    func testMissingPictureCanBeReplacedOrDeleted() throws {
+        let store = CustomPetStore(directory: storeFolder)
+        let source = try picture("red.jpg", width: 60, height: 80, top: red, bottom: red)
+        let replacement = try picture("blue.jpg", width: 60, height: 80, top: blue, bottom: blue)
+        let first = try store.add(from: source), second = try store.add(from: source)
+        for pet in [first, second] {
+            try store.setImage(source, state: .sleeping, of: pet.id)
+            try FileManager.default.removeItem(at: storeFolder.appendingPathComponent("\(pet.id)-normal.png"))
+        }
+        let again = CustomPetStore(directory: storeFolder)
+        try again.setImage(replacement, state: .normal, of: first.id)
+        XCTAssertFalse(again.isMissing(first.id))
+        XCTAssertGreaterThan(try center(again.shown(first.id, .normal)).blueComponent, 0.9)
+        XCTAssertGreaterThan(try center(again.shown(first.id, .sleeping)).redComponent, 0.9, "别的状态的图还在")
+
+        try again.delete(second.id)
+        XCTAssertNil(again.issue)
+        let reopened = CustomPetStore(directory: storeFolder)
+        XCTAssertEqual(reopened.pets.map(\.id), [first.id])
+        XCTAssertFalse(reopened.isMissing(first.id))
+        XCTAssertFalse(try files().contains { $0.hasPrefix(second.id) }, "删除时一起删掉它剩下的图")
+    }
+
+    /// 文件在但打不开也算缺图；选择要留着，图补回来就恢复
+    func testDamagedPictureCountsAsMissingAndKeepsSelection() throws {
+        let store = CustomPetStore(directory: storeFolder)
+        let pet = try store.add(from: picture("red.jpg", width: 60, height: 80, top: red, bottom: red))
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let selected = try XCTUnwrap(OfficialPetChoice.custom(pet.id, for: .claude))
+        settings.selectOfficialPet(selected)
+        let url = storeFolder.appendingPathComponent("\(pet.id)-normal.png")
+        let saved = try Data(contentsOf: url)
+        try Data("damaged".utf8).write(to: url)
+        let again = CustomPetStore(directory: storeFolder)
+        again.reconcileSelection(in: settings)
+        XCTAssertNil(again.issue)
+        XCTAssertTrue(again.isMissing(pet.id))
+        XCTAssertEqual(settings.officialPetChoice, selected)
+        try saved.write(to: url)
+        again.reload()
+        XCTAssertFalse(again.isMissing(pet.id))
+    }
+
+    func testRemovedLibraryStillStopsWrites() throws {
         let store = CustomPetStore(directory: storeFolder)
         let source = try picture("red.jpg", width: 60, height: 80, top: red, bottom: red)
         let p = try store.add(from: source)
         _ = store.image(p.id, .normal)
-        let url = storeFolder.appendingPathComponent("\(p.id)-normal.png")
-        let saved = try Data(contentsOf: url)
-        try FileManager.default.removeItem(at: url)
-        XCTAssertNil(store.shown(p.id, .normal))
-        XCTAssertThrowsError(try CustomPetStore(directory: storeFolder).add(from: source))
-        try saved.write(to: url)
-        XCTAssertEqual(CustomPetStore(directory: storeFolder).pets, [p])
         try FileManager.default.removeItem(at: storeFolder)
         XCTAssertNil(store.image(p.id, .normal))
+        XCTAssertThrowsError(try store.delete(p.id), "整个文件夹不见了，删除也不能生效")
+        XCTAssertNotNil(store.pet(p.id))
         XCTAssertThrowsError(try store.add(from: source))
+        XCTAssertEqual(store.issue, .unavailable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storeFolder.path))
     }
 
     func testDeleteRetriesOnlyReferencedPicturesAndNeverRevivesDeletedPet() throws {

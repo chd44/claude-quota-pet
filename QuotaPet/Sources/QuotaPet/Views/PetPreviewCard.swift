@@ -166,6 +166,15 @@ struct PetPreviewCard: View {
     }
 }
 
+/// 自定义形象的图丢了时的占位：一个问号
+struct MissingPicture: View {
+    let size: Double
+
+    var body: some View {
+        Image(systemName: "questionmark").font(.system(size: size, weight: .semibold)).foregroundStyle(.orange).accessibilityHidden(true)
+    }
+}
+
 /// 一张宠物图，铺满给它的正方形；没有图时是爪印
 struct PetThumbnail: View {
     let image: NSImage?
