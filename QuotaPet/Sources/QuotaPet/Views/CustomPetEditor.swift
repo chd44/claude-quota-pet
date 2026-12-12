@@ -1,12 +1,20 @@
 import SwiftUI
 import QuotaPetCore
 
+/// 已经选好、等着在后台处理的一张图，和它要配给谁
+struct ChosenPicture<Target: Equatable>: Equatable {
+    let target: Target
+    let url: URL
+}
+
 /// 自定义形象的编辑页：拖动、缩放取景，改名，给不同状态配图，删除
 struct CustomPetEditor: View {
     @ObservedObject var store: CustomPetStore
     let id: String
-    /// 给这个状态选一张图（外面弹文件选择窗口），选好并存上了返回 true
-    var onPick: (PetState) async -> Bool = { _ in false }
+    /// 弹文件选择窗口。只能在点按钮时直接调用：放进 .task 里，系统会拒绝在界面更新途中弹模态窗口
+    var onChooseImage: () -> URL? = { nil }
+    /// 把选好的图配给这个状态，存上了返回 true
+    var onPick: (PetState, URL) async -> Bool = { _, _ in false }
     var onDelete: () -> Void = {}
     /// 改动没存上时提示
     var onError: (Error) -> Void = { _ in }
@@ -19,7 +27,7 @@ struct CustomPetEditor: View {
     @State private var crop = PetCrop(x: 0.5, y: 0.5, zoom: 1)
     @State private var dragStart: PetCrop?
     @State private var confirmingDelete = false
-    @State private var requestedState: PetState?
+    @State private var chosen: ChosenPicture<PetState>?
 
     private static let stage = 132.0
 
@@ -79,10 +87,10 @@ struct CustomPetEditor: View {
             name = store.pet(id)?.name ?? ""
             load(.normal)
         }
-        .task(id: requestedState) {
-            guard let item = requestedState else { return }
-            if await onPick(item) { load(item) }
-            requestedState = nil
+        .task(id: chosen) {
+            guard let picture = chosen else { return }
+            if await onPick(picture.target, picture.url) { load(picture.target) }
+            chosen = nil
         }
         .onDisappear(perform: saveName)  // 返回、面板收起时存；不在每敲一个字时写盘
     }
@@ -177,7 +185,9 @@ struct CustomPetEditor: View {
         .accessibilityAddTraits(item == state ? .isSelected : [])
     }
 
-    private func pick(_ item: PetState) { requestedState = item }
+    private func pick(_ item: PetState) {
+        if let url = onChooseImage() { chosen = ChosenPicture(target: item, url: url) }
+    }
 
     private func load(_ item: PetState) {
         confirmingDelete = false

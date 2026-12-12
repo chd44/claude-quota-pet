@@ -196,9 +196,7 @@ final class CustomPetStore: ObservableObject {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.unreadable }
         if CGImageSourceGetType(source) as String? == UTType.jpeg.identifier {
-            // 主图最后一段扫描后必须有结束标记，不能把内嵌缩略图的结束标记算进去。
-            guard let scan = data.range(of: Data([0xff, 0xda]), options: .backwards),
-                  data[scan.upperBound...].range(of: Data([0xff, 0xd9])) != nil else { throw Failure.unreadable }
+            guard isCompleteJPEG(data) else { throw Failure.unreadable }
         }
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -210,6 +208,33 @@ final class CustomPetStore: ObservableObject {
         CGImageDestinationAddImage(target, image, nil)
         guard CGImageDestinationFinalize(target) else { throw Failure.notSaved }
         return PreparedImage(png: output as Data, size: image.size)
+    }
+
+    /// 从文件头逐段走到主图自己的结束标记。内嵌缩略图在带长度的段里，会整段跳过；
+    /// 结束标记之后的内容不看，手机的动态照片会在那里接一段视频。
+    nonisolated static func isCompleteJPEG(_ data: Data) -> Bool {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            guard bytes.count > 4, let base = bytes.baseAddress, bytes[0] == 0xff, bytes[1] == 0xd8 else { return false }
+            var at = 2
+            // 压缩数据里的 FF 00 和重启标记没有长度，跳过后接着找下一个 FF 即可
+            while at < bytes.count, let found = memchr(base + at, 0xff, bytes.count - at) {
+                at = base.distance(to: UnsafeRawPointer(found)) + 1
+                while at < bytes.count, bytes[at] == 0xff { at += 1 }  // 标记前允许填充多个 FF
+                guard at < bytes.count else { return false }
+                let marker = bytes[at]
+                at += 1
+                switch marker {
+                case 0xd9: return true
+                case 0x00, 0x01, 0xd0...0xd8: continue
+                default:
+                    guard at + 1 < bytes.count else { return false }
+                    let length = Int(bytes[at]) << 8 | Int(bytes[at + 1])
+                    guard length >= 2 else { return false }
+                    at += length
+                }
+            }
+            return false
+        }
     }
 
     // MARK: - 取图

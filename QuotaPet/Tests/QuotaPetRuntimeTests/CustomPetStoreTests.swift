@@ -300,6 +300,34 @@ extension CustomPetStoreTests {
         XCTAssertGreaterThan(try center(store.shown(p.id, .normal)).redComponent, 0.9)
     }
 
+    /// 手机的动态照片在完整 JPEG 后面接一段视频，里面碰巧出现的标记字节不能算成图片的
+    func testJPEGFollowedByOtherDataIsAccepted() throws {
+        let photo = try picture("motion.jpg", width: 400, height: 300, top: red, bottom: red)
+        let whole = try Data(contentsOf: photo)
+        let filler = Data(repeating: 0x41, count: 4096)
+        let start = Data([0xff, 0xda]), end = Data([0xff, 0xd9])
+        for tail: Data in [filler, filler + start + filler, filler + end + filler + start] {
+            try (whole + tail).write(to: photo)
+            XCTAssertNoThrow(try CustomPetStore.prepare(photo))
+        }
+    }
+
+    /// 内嵌缩略图自己是完整的，不能拿它的结束标记证明主图完整
+    func testCompleteThumbnailDoesNotVouchForTruncatedJPEG() throws {
+        let photo = try picture("thumb.jpg", width: 1600, height: 1200, top: blue, bottom: blue)
+        let main = try Data(contentsOf: photo)
+        let thumbnail = try Data(contentsOf: picture("small.jpg", width: 64, height: 48, top: red, bottom: red))
+        let length = thumbnail.count + 2
+        let header = Data([0xff, 0xef, UInt8(length >> 8), UInt8(length & 0xff)])
+        let whole: Data = main.prefix(2) + header + thumbnail + main.dropFirst(2)
+        try whole.write(to: photo)
+        XCTAssertNoThrow(try CustomPetStore.prepare(photo))
+        for cut in [2, main.count / 2, main.count - 100] {
+            try whole.dropLast(cut).write(to: photo)
+            XCTAssertThrowsError(try CustomPetStore.prepare(photo), "少了末尾 \(cut) 字节")
+        }
+    }
+
     func testRenameAndUnrelatedCropKeepRenderedImages() throws {
         let store = CustomPetStore(directory: storeFolder)
         let source = try picture("red.jpg", width: 60, height: 80, top: red, bottom: red)

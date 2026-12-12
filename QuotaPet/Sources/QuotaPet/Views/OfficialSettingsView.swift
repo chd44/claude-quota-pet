@@ -10,15 +10,17 @@ struct OfficialSettingsView: View {
     /// 某款形象某个样子的图；这款没有这张图时是 nil
     var stateArt: (OfficialPetChoice, PetState) -> NSImage?
     var onShellSetup: () -> Void
-    /// 加一个自定义形象（给正在看的这家）、编辑某个自定义形象
-    var onAddPet: (OfficialQuotaEntry) async -> Void
+    /// 弹文件选择窗口。只能在点按钮时直接调用，见 CustomPetEditor.onChooseImage
+    var onChooseImage: () -> URL?
+    /// 用选好的图加一个自定义形象（给正在看的这家）、编辑某个自定义形象
+    var onAddPet: (OfficialQuotaEntry, URL) async -> Void
     var onEditPet: (OfficialPetChoice) -> Void
     /// 正在运行的版本号（Info.plist）；直接 swift run 没有 Info.plist 时为 nil，显示「开发版本」
     var appVersion: String?
     var onBack: () -> Void
     /// 形象卡片正在看哪家的形象；只是翻看，点了某个形象才真的跟过去
     @State private var family: OfficialQuotaEntry
-    @State private var addingFor: OfficialQuotaEntry?
+    @State private var chosen: ChosenPicture<OfficialQuotaEntry>?
     /// 鼠标停在哪个头像上，和正在显示预览卡片的那款（停一小会儿才出来，头像之间移动时直接换）
     @State private var hovered: OfficialPetChoice?
     @State private var previewed: OfficialPetChoice?
@@ -32,13 +34,15 @@ struct OfficialSettingsView: View {
     private let previewStart: Int
 
     init(settings: AppSettings, customPets: CustomPetStore, stateArt: @escaping (OfficialPetChoice, PetState) -> NSImage?,
-         onShellSetup: @escaping () -> Void = {}, onAddPet: @escaping (OfficialQuotaEntry) async -> Void = { _ in },
+         onShellSetup: @escaping () -> Void = {}, onChooseImage: @escaping () -> URL? = { nil },
+         onAddPet: @escaping (OfficialQuotaEntry, URL) async -> Void = { _, _ in },
          onEditPet: @escaping (OfficialPetChoice) -> Void = { _ in }, appVersion: String? = AppUpdater.currentVersion,
          family: OfficialQuotaEntry? = nil, previewing: OfficialPetChoice? = nil, previewStart: Int = 0, onBack: @escaping () -> Void) {
         self.settings = settings
         self.customPets = customPets
         self.stateArt = stateArt
         self.onShellSetup = onShellSetup
+        self.onChooseImage = onChooseImage
         self.onAddPet = onAddPet
         self.onEditPet = onEditPet
         self.appVersion = appVersion
@@ -89,10 +93,10 @@ struct OfficialSettingsView: View {
                     }
                 }
                 .zIndex(1)
-                .task(id: addingFor) {
-                    guard let entry = addingFor else { return }
-                    await onAddPet(entry)
-                    addingFor = nil
+                .task(id: chosen) {
+                    guard let picture = chosen else { return }
+                    await onAddPet(picture.target, picture.url)
+                    chosen = nil
                 }
                 .task(id: hovered?.rawValue ?? (overCard ? "card" : overPets ? "pets" : "")) {
                     if hovered == nil, overCard { return }  // 鼠标在卡片里：一直留着
@@ -240,7 +244,9 @@ struct OfficialSettingsView: View {
                     if inside { hovered = choice } else if hovered == choice { hovered = nil }
                 }
             }
-            Button { addingFor = family } label: {
+            Button {
+                if let url = onChooseImage() { chosen = ChosenPicture(target: family, url: url) }
+            } label: {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .aspectRatio(1, contentMode: .fit)
