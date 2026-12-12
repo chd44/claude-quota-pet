@@ -29,12 +29,14 @@ final class PanelResizeTests: XCTestCase {
 
         OfficialMenuController.resize(popover, to: NSSize(width: 340, height: 460))
         XCTAssertTrue(popover.animates, "打开、关闭的淡入淡出还在")
-        var seen: Set<CGFloat> = []
-        for _ in 0..<60 {
-            seen.insert(window.frame.height.rounded())
-            try await Task.sleep(nanoseconds: 10_000_000)
+        // 慢机器上一帧隔很久，所以不数步数，只看有没有出现过中间的高度
+        var between = false
+        let deadline = Date().addingTimeInterval(10)
+        while abs(window.frame.height - (before + 160)) > 1, Date() < deadline {
+            if window.frame.height > before + 1, window.frame.height < before + 159 { between = true }
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertEqual(window.frame.height, before + 160, accuracy: 1)
-        XCTAssertGreaterThan(seen.count, 4, "中间有过渡，不是一下跳过去")
+        XCTAssertTrue(between, "中间有过渡，不是一下跳过去")
     }
 }
