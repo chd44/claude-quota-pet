@@ -56,3 +56,121 @@ func checkCodexResetProtocol() {
         "/h/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
         "/h/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"], "查找顺序")
 }
+
+/// Codex 重置卡：什么时候查、显示什么、文字怎么写。时间全由这里给
+func checkCodexResetState() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func t(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(seconds) }
+    func fresh() -> CodexResetPolicy {
+        var policy = CodexResetPolicy()
+        policy.enabled = true
+        return policy
+    }
+
+    // 排期
+    var off = CodexResetPolicy()
+    check(!off.begin(now: now) && off.nextDue(now: now) == nil, "没打开：不查")
+    var p = fresh()
+    check(p.nextDue(now: now) == now, "刚打开：现在就该查")
+    check(p.begin(now: now) && !p.begin(now: now) && !p.beginManual(now: t(60)) && !p.beginOnReconnect(now: t(60)), "同一时间只有一个查询")
+    check(p.nextDue(now: now) == nil, "正在查：没有下次")
+    p.finish(failed: false, now: t(1))
+    check(p.nextDue(now: t(1)) == t(3600) && !p.begin(now: t(3599)), "每小时一次，从开始查的时间算")
+    check(p.begin(now: t(3600)), "满一小时再查")
+
+    p = fresh()
+    var clock = now
+    for gap: TimeInterval in [300, 900, 1800, 3600, 3600] {
+        check(p.begin(now: clock), "到时间就查")
+        p.finish(failed: true, now: clock.addingTimeInterval(20))
+        clock = clock.addingTimeInterval(20 + gap)
+        check(p.nextDue(now: clock.addingTimeInterval(-gap)) == clock, "失败后隔 \(Int(gap)) 秒重试")
+        check(!p.begin(now: clock.addingTimeInterval(-1)), "没到重试时间不查")
+    }
+    check(p.begin(now: clock), "重试")
+    p.finish(failed: false, now: clock)
+    check(p.begin(now: clock.addingTimeInterval(3600)), "成功后回到每小时")
+    p.finish(failed: true, now: clock.addingTimeInterval(3600))
+    check(p.nextDue(now: clock.addingTimeInterval(3600)) == clock.addingTimeInterval(3900), "成功过一次，重试间隔从头来")
+
+    p = fresh()
+    _ = p.begin(now: now); p.finish(failed: false, now: t(1))
+    check(!p.beginManual(now: t(29)) && p.beginManual(now: t(30)), "手动刷新隔 30 秒")
+    p = fresh()
+    _ = p.begin(now: now); p.cancel()
+    check(p.begin(now: t(1)), "作废的查询不占用间隔")
+    p = fresh(); p.sleeping = true
+    check(!p.begin(now: now) && !p.beginManual(now: now) && !p.beginOnReconnect(now: now) && p.nextDue(now: now) == nil, "睡着不查")
+    p = fresh(); p.online = false
+    check(!p.begin(now: now) && !p.beginManual(now: now) && !p.beginOnReconnect(now: now) && p.nextDue(now: now) == nil, "没网不查")
+    p = fresh()
+    _ = p.begin(now: now); p.finish(failed: true, now: t(1))
+    check(p.beginOnReconnect(now: t(60)), "失败过，网络恢复就查")
+    p.finish(failed: false, now: t(61))
+    check(!p.beginOnReconnect(now: t(120)) && p.beginOnReconnect(now: t(3660)), "没失败过，网络恢复时到时间才查")
+    p = fresh()
+    _ = p.begin(now: now); p.finish(failed: false, now: t(1))
+    check(p.begin(now: t(-86400)), "系统时间拨回去：照样能查")
+    p = fresh()
+    _ = p.begin(now: now); p.finish(failed: true, now: t(1))
+    check(p.beginManual(now: t(-86400)), "系统时间拨回去：手动也能查")
+
+    // 状态
+    func credits(_ count: Int, _ expirations: [Date?]?) -> CodexResetCredits { .init(availableCount: count, expirations: expirations, checkedAt: now) }
+    let c = credits(2, [t(86400), nil])
+    var s = CodexResetState()
+    check(s.display(now: now) == .hidden, "还没查完：不显示")
+    s.apply(.failed)
+    check(s.display(now: now) == .unknown, "没读到，不当成 0 张")
+    s.apply(.credits(c))
+    check(s.display(now: now) == .cards(c), "读到了")
+    s.apply(.failed)
+    check(s.display(now: t(7199)) == .cards(c), "有效期内失败：留着上次的")
+    check(s.display(now: t(7200)) == .unknown, "满 2 小时：没读到")
+    s.apply(.notApplicable)
+    check(s.display(now: now) == .hidden && s.reading == nil, "不适用：立刻替换旧读数")
+    s.apply(.credits(credits(0, [])))
+    check(s.display(now: now) == .hidden, "0 张：不显示")
+    s.apply(.credits(credits(1, [t(60)])))
+    check(s.display(now: t(59)) == .cards(credits(1, [t(60)])) && s.display(now: t(60)) == .hidden, "唯一一张在有效期内到期：不显示")
+    check(CodexResetState(cached: c, now: t(7199)).reading == c, "有效缓存先用着")
+    check(CodexResetState(cached: c, now: t(7200)).reading == nil, "过期缓存不要")
+    check(CodexResetState(cached: c, now: t(-60)).reading == nil, "来自未来的缓存不要")
+    check(CodexResetState(cached: c, now: t(7200)).display(now: t(7200)) == .hidden, "没有可用缓存、还没查完：不显示")
+
+    // 文字：固定上海时区，和机器时区无关
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    func at(_ day: Int, _ hour: Int) -> Date { calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour))! }
+    let today = at(13, 10), d20 = at(20, 18), d25 = at(25, 9), tomorrow = at(14, 18)
+    func text(_ count: Int, _ expirations: [Date?]?, _ language: Language = .zhHans) -> CodexResetSummary {
+        L10n.language = language
+        defer { L10n.language = .zhHans }
+        return CodexResetSummary(credits(count, expirations), now: today, calendar: calendar)
+    }
+    func expect(_ count: Int, _ expirations: [Date?]?, _ zh: (String, String), _ en: (String, String), urgent: Bool = false, line: Int = #line) {
+        let a = text(count, expirations), b = text(count, expirations, .en)
+        check(a.title == zh.0 && a.detail == zh.1 && a.urgent == urgent, "中文：\(a.title) / \(a.detail)", line: line)
+        check(b.title == en.0 && b.detail == en.1 && b.urgent == urgent, "英文：\(b.title) / \(b.detail)", line: line)
+    }
+    expect(2, [d20, d25], ("重置卡 2 张", "最早 12月20日 18:00 到期"), ("2 resets", "Next expires Dec 20 18:00"))
+    check(text(2, [d20, d25]).rows == ["12月20日 18:00 · 还剩 7 天 8 小时", "12月25日 09:00 · 还剩 11 天 23 小时"] && text(2, [d20, d25]).more == nil, "逐张列出")
+    check(text(2, [d20, d25], .en).rows.first == "Dec 20 18:00 · 7 days 8 hr left", "英文逐张列出")
+    expect(1, [d20], ("重置卡 1 张", "12月20日 18:00 到期"), ("1 reset", "Expires Dec 20 18:00"))
+    expect(5, [d20, d25], ("重置卡 5 张", "已知最早 12月20日 18:00 到期"), ("5 resets", "Earliest known: Dec 20 18:00"))
+    check(text(5, [d20, d25]).more == "另有 3 张，见官方页" && text(5, [d20, d25], .en).more == "3 more on the official page", "截断时写明还有几张")
+    for unknown: [Date?]? in [nil, []] {
+        expect(2, unknown, ("重置卡 2 张", "到期时间见官方页"), ("2 resets", "See official page for expiry"))
+        check(text(2, unknown).rows.isEmpty && text(2, unknown).more == nil, "没有明细：不能展开")
+    }
+    expect(2, [nil, nil], ("重置卡 2 张", "不过期"), ("2 resets", "No expiry"))
+    check(text(2, [nil, nil]).rows == ["不过期", "不过期"], "不过期的也逐张列")
+    expect(2, [d20, nil], ("重置卡 2 张", "最早 12月20日 18:00 到期"), ("2 resets", "Next expires Dec 20 18:00"))
+    check(text(2, [d20, nil]).rows.last == "不过期", "不过期的排最后")
+    expect(3, [nil], ("重置卡 3 张", "到期时间见官方页"), ("3 resets", "See official page for expiry"))
+    check(text(3, [nil]).rows.count == 1 && text(3, [nil]).more == "另有 2 张，见官方页", "只知道一张不过期：可以展开")
+    expect(2, [tomorrow, d20], ("重置卡 2 张", "1 张明天 18:00 到期"), ("2 resets", "1 expires tomorrow 18:00"), urgent: true)
+    expect(3, [tomorrow, tomorrow, d20], ("重置卡 3 张", "2 张 48 小时内到期"), ("3 resets", "2 expire within 48 hours"), urgent: true)
+    check(text(2, [at(13, 18), d20]).detail == "1 张 18:00 到期", "当天到期：数字前留空格")
+    check(text(1, [today.addingTimeInterval(48 * 3600)]).urgent && !text(1, [today.addingTimeInterval(48 * 3600 + 1)]).urgent, "48 小时整算快到期，多 1 秒不算")
+}
