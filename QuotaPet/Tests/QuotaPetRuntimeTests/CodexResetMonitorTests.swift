@@ -153,6 +153,27 @@ final class CodexResetMonitorTests: XCTestCase {
         await assertQueries(1)
     }
 
+    /// 开机自启时 Wi-Fi 常常还没连上：知道有没有网之前不启动 CLI
+    func testWaitsForFirstNetworkStatus() async {
+        let probe = self.probe
+        let waiting = CodexResetMonitor(defaults: TransientDefaults(), watchesNetwork: true, probe: { await probe.read() })
+        waiting.setEnabled(true)
+        XCTAssertFalse(waiting.querying)
+        waiting.networkChanged(true)
+        XCTAssertTrue(waiting.querying)
+        waiting.stop()
+    }
+
+    func testReconnectDuringQueryRetriesSoon() async throws {
+        monitor.setEnabled(true)
+        await assertQueries(1)
+        monitor.networkChanged(false)
+        monitor.networkChanged(true)
+        await finish(.failed)
+        let due = try XCTUnwrap(monitor.nextQueryAt)
+        XCTAssertLessThanOrEqual(due.timeIntervalSinceNow, 30)
+    }
+
     func testManualRefreshRespectsGapAndInFlight() async {
         monitor.setEnabled(true)
         await assertQueries(1)

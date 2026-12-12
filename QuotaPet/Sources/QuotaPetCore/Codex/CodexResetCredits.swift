@@ -68,7 +68,9 @@ public enum CodexResetProtocol {
         if let error = json["error"] as? [String: Any] {
             let code = integer(error["code"]), message = error["message"] as? String ?? ""
             let signedOut = code == -32600 && message.contains("authentication required")
-            return signedOut || code == -32601 ? .notApplicable : .failed  // -32601：旧 CLI 没有这个接口
+            // 旧 CLI 没有这个接口：官方 CLI 实际答 -32600 unknown variant，-32601 是 JSON-RPC 的标准写法
+            let unsupported = code == -32601 || (code == -32600 && message.contains("unknown variant"))
+            return signedOut || unsupported ? .notApplicable : .failed
         }
         guard let result = json["result"] as? [String: Any] else { return .failed }
         // 只看这一个字段；账号、额度、推广内容都不取
@@ -79,8 +81,11 @@ public enum CodexResetProtocol {
             return .credits(CodexResetCredits(availableCount: count, expirations: nil, checkedAt: now))
         }
         guard let cards = details as? [[String: Any]] else { return .failed }
+        let available = cards.filter { $0["status"] as? String == "available" }
+        // 明细比张数还多：答复自相矛盾，不挑一个数字显示
+        guard available.count <= count else { return .failed }
         var expirations: [Date?] = []
-        for card in cards where card["status"] as? String == "available" {
+        for card in available {
             // 没写到期时间的不能当成「不过期」：不算进明细，按「另有几张」处理
             guard let expires = card["expiresAt"] else { continue }
             if expires is NSNull {
@@ -91,8 +96,6 @@ public enum CodexResetProtocol {
                 return .failed
             }
         }
-        // 明细比张数还多：答复自相矛盾，不挑一个数字显示
-        guard expirations.count <= count else { return .failed }
         return .credits(CodexResetCredits(availableCount: count, expirations: expirations, checkedAt: now))
     }
 

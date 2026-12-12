@@ -57,6 +57,41 @@ func checkCodexResetProtocol() {
         "/h/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"], "查找顺序")
 }
 
+/// 独立审阅发现的几种情况
+func checkCodexResetReviewFindings() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func t(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(seconds) }
+    func parse(_ json: String) -> CodexResetProtocol.Reply? { CodexResetProtocol.parse(Data(json.utf8), now: now) }
+
+    // 官方 CLI 0.177 对不认识的方法实际返回 -32600 + unknown variant，不是 -32601
+    check(parse(#"{"id":2,"error":{"code":-32600,"message":"Invalid request: unknown variant `account/rateLimits/read`, expected one of `initialize`"}}"#) == .finished(.notApplicable),
+          "旧 CLI 不认识这个方法：不适用")
+    check(parse(#"{"id":2,"error":{"code":-32600,"message":"Invalid request: missing field `x`"}}"#) == .finished(.failed), "其他无效请求：没读到")
+    check(parse(#"{"id":2,"result":{"rateLimitResetCredits":{"availableCount":1,"credits":[{"status":"available","expiresAt":null},{"status":"available"}]}}}"#) == .finished(.failed),
+          "缺到期时间的卡也算进明细张数：比总数多就是自相矛盾")
+
+    // 查询途中、或刚失败不到 30 秒时网络恢复：满 30 秒就重试，不等 5 分钟
+    func failing() -> CodexResetPolicy {
+        var policy = CodexResetPolicy()
+        policy.enabled = true
+        _ = policy.begin(now: now)
+        return policy
+    }
+    var p = failing()
+    check(!p.beginOnReconnect(now: t(3)), "正在查：不另开一个")
+    p.finish(failed: true, now: t(5))
+    check(p.nextDue(now: t(5)) == t(30) && !p.begin(now: t(29)) && p.begin(now: t(30)), "查询途中网络恢复：满 30 秒重试")
+    p.finish(failed: true, now: t(40))
+    check(p.nextDue(now: t(40)) == t(940), "提前重试只有一次，之后照常退避")
+    p = failing()
+    p.finish(failed: true, now: t(5))
+    check(!p.beginOnReconnect(now: t(10)) && p.nextDue(now: t(10)) == t(30), "刚失败就恢复：满 30 秒重试")
+    p = failing()
+    _ = p.beginOnReconnect(now: t(3))
+    p.finish(failed: false, now: t(5))
+    check(p.nextDue(now: t(5)) == t(3600), "查成功了：照常每小时")
+}
+
 /// Codex 重置卡：什么时候查、显示什么、文字怎么写。时间全由这里给
 func checkCodexResetState() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)

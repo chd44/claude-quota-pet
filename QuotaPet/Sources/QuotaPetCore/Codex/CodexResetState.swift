@@ -17,6 +17,8 @@ public struct CodexResetPolicy: Sendable {
     private var lastStart: Date?
     private var lastFailure: Date?
     private var failures = 0
+    /// 查询途中、或离上次开始不到 manualGap 时网络恢复过：这次没读到的话满 manualGap 就重试
+    private var reconnected = false
 
     public init() {}
 
@@ -24,6 +26,9 @@ public struct CodexResetPolicy: Sendable {
 
     /// 该查的时间。上次的时间在未来（系统时间往回拨过）就当现在该查
     private func due(now: Date) -> Date {
+        if failures > 0, reconnected, let lastStart, lastStart <= now {
+            return max(now, lastStart.addingTimeInterval(Self.manualGap))
+        }
         let anchor = failures > 0 ? lastFailure : lastStart
         guard let anchor, anchor <= now else { return now }
         let gap = failures > 0 && failures <= Self.retries.count ? Self.retries[failures - 1] : Self.interval
@@ -39,6 +44,7 @@ public struct CodexResetPolicy: Sendable {
         guard canQuery, allowed else { return false }
         lastStart = now
         inFlight = true
+        reconnected = false
         return true
     }
 
@@ -47,15 +53,18 @@ public struct CodexResetPolicy: Sendable {
     /// 用户点了刷新：不等定时周期
     public mutating func beginManual(now: Date) -> Bool { start(gapPassed(now: now), now: now) }
 
-    /// 断网恢复：上次没读到，或已经到时间，就立刻查
+    /// 断网恢复：上次没读到，或已经到时间，就立刻查；现在还不能查就记下来
     public mutating func beginOnReconnect(now: Date) -> Bool {
-        start(due(now: now) <= now || (failures > 0 && gapPassed(now: now)), now: now)
+        if start(due(now: now) <= now || (failures > 0 && gapPassed(now: now)), now: now) { return true }
+        if inFlight || failures > 0 { reconnected = true }
+        return false
     }
 
     public mutating func finish(failed: Bool, now: Date) {
         inFlight = false
         failures = failed ? failures + 1 : 0
         lastFailure = failed ? now : nil
+        if !failed { reconnected = false }
     }
 
     /// 睡眠、关开关使查询作废：不算失败，也不占用间隔
@@ -67,6 +76,7 @@ public struct CodexResetPolicy: Sendable {
     private mutating func forget() {
         lastStart = nil
         lastFailure = nil
+        reconnected = false
     }
 
     /// 下次该查的时间；关着、睡着、断网、正在查时是 nil

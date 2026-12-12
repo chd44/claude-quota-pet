@@ -11,6 +11,8 @@ final class CodexResetMonitor {
 
     private(set) var state = CodexResetState()
     var querying: Bool { policy.inFlight }
+    /// 定时器定在什么时候（测试用）
+    var nextQueryAt: Date? { timer?.fireDate }
     var onChange: (() -> Void)?
 
     private let defaults: UserDefaults
@@ -40,6 +42,7 @@ final class CodexResetMonitor {
             MainActor.assumeIsolated { self?.stop() }
         }.store(in: &observations)
         if watchesNetwork {
+            policy.online = false  // 等第一次网络状态：开机自启时 Wi-Fi 常常还没连上，先查只会白白失败
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
                 let satisfied = path.status == .satisfied
@@ -79,7 +82,8 @@ final class CodexResetMonitor {
     func networkChanged(_ satisfied: Bool) {
         guard policy.online != satisfied else { return }
         policy.online = satisfied
-        if satisfied, task == nil, policy.beginOnReconnect(now: Date()) { startQuery() } else { armTimer() }
+        // 作废的查询还没结束时不开始新的，等它结束会自己补；正在查时让 policy 记下来
+        if satisfied, task == nil || policy.inFlight, policy.beginOnReconnect(now: Date()) { startQuery() } else { armTimer() }
     }
 
     /// 退出用：缓存留着，下次启动先显示
