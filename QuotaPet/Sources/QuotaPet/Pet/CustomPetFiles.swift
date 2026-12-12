@@ -124,9 +124,9 @@ final class CustomPetFiles {
         }) else { throw Failure.libraryUnavailable }
         pending = try readPending()
         lastIndex = data
-        let available = saved.filter { exists(Picture($0, .normal)) }
+        // 默认图丢了的也照样返回：列表里少了它，下次保存就会把它的记录抹掉
         let active = pictures(saved)
-        guard available.count == saved.count, canRecover(active) else { return available }
+        guard canRecover(active) else { return saved }
         writable = true
         cleanup(keeping: active)
         return saved
@@ -179,8 +179,7 @@ final class CustomPetFiles {
         defer { close(fd) }
         let active = pictures(old), updated = pictures(next)
         do {
-            guard try readIndex() == lastIndex, try readPending() == pending,
-                  old.allSatisfy({ exists(Picture($0, .normal)) }), canRecover(active) else {
+            guard try readIndex() == lastIndex, try readPending() == pending, canRecover(active) else {
                 throw Failure.libraryUnavailable
             }
         } catch {

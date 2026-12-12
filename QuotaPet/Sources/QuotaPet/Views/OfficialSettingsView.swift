@@ -108,19 +108,16 @@ struct OfficialSettingsView: View {
                     withAnimation(hovered == nil ? Self.closeFade : .easeOut(duration: 0.14)) { previewed = hovered }
                 }
 
+            if customPets.issue != .unavailable, customPets.pets.contains(where: { customPets.isMissing($0.id) }) {
+                libraryNotice(tr("带问号的形象找不到图片了。点它重新选图或删除；放回原文件后点重试。",
+                                 "Pets marked “?” have lost their picture. Click one to replace or delete it, or put the file back and retry."))
+            }
             if let issue = customPets.issue {
-                HStack {
-                    warning(issue == .unavailable
-                            ? tr("图库无法完整读取，已暂停写入。请检查文件或恢复备份后重试。",
-                                 "The pet library couldn’t be read in full. Check the files or restore a backup, then retry.")
-                            : tr("部分旧图片已被锁定或替换，未自动删除。请核对文件后重试。",
-                                 "Some files were locked or replaced and weren’t deleted. Check them and retry."))
-                    Button(tr("重试", "Retry")) {
-                        closePreview()
-                        customPets.reload()
-                        customPets.reconcileSelection(in: settings)
-                    }.controlSize(.small)
-                }
+                libraryNotice(issue == .unavailable
+                              ? tr("图库无法完整读取，已暂停写入。请检查文件或恢复备份后重试。",
+                                   "The pet library couldn’t be read in full. Check the files or restore a backup, then retry.")
+                              : tr("部分旧图片已被锁定或替换，未自动删除。请核对文件后重试。",
+                                   "Some files were locked or replaced and weren’t deleted. Check them and retry."))
             }
 
             SettingsCard {
@@ -209,6 +206,19 @@ struct OfficialSettingsView: View {
         }
     }
 
+    /// 图库出了问题：说明原因，处理好文件后可以重读
+    private func libraryNotice(_ text: String) -> some View {
+        HStack {
+            warning(text)
+            Spacer(minLength: 8)
+            Button(tr("重试", "Retry")) {
+                closePreview()
+                customPets.reload()
+                customPets.reconcileSelection(in: settings)
+            }.controlSize(.small)
+        }
+    }
+
     private func warning(_ text: String) -> some View {
         Text(text).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
     }
@@ -230,10 +240,13 @@ struct OfficialSettingsView: View {
         let remembered = settings.officialSelection.choice(for: family)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
             ForEach(OfficialPetChoice.builtIn(for: family) + customPets.pets.compactMap { .custom($0.id, for: family) }, id: \.rawValue) { choice in
-                OfficialPetOption(label: label(choice), image: stateArt(choice, .normal), isSelected: choice == remembered,
-                                  isFollowed: choice == settings.officialPetChoice) {
-                    settings.selectOfficialPet(choice)
+                let missing = isMissing(choice)
+                OfficialPetOption(label: missing ? tr("\(label(choice))，图片丢失", "\(label(choice)), picture missing") : label(choice),
+                                  image: stateArt(choice, .normal), isSelected: choice == remembered,
+                                  isFollowed: choice == settings.officialPetChoice, isMissing: missing) {
+                    if missing { onEditPet(choice) } else { settings.selectOfficialPet(choice) }
                 }
+                .disabled(missing && customPets.issue == .unavailable)
                 .background {
                     if choice == previewed { SwipeCatcher.Avatar(target: previewAvatar) }
                 }
@@ -261,8 +274,10 @@ struct OfficialSettingsView: View {
     }
 
     private func isAvailable(_ choice: OfficialPetChoice) -> Bool {
-        choice.entry == family && (choice.customID.map { customPets.pet($0) != nil } ?? true)
+        choice.entry == family && (choice.customID.map { customPets.pet($0) != nil && !customPets.isMissing($0) } ?? true)
     }
+
+    private func isMissing(_ choice: OfficialPetChoice) -> Bool { choice.customID.map { customPets.isMissing($0) } ?? false }
 
     private func closePreview() {
         hovered = nil
@@ -301,11 +316,15 @@ struct OfficialPetOption: View {
     let image: NSImage?
     let isSelected: Bool
     let isFollowed: Bool
+    /// 自定义形象的图丢了：显示问号
+    var isMissing = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             PetThumbnail(image: image)
+                .opacity(isMissing ? 0 : 1)
+                .overlay { if isMissing { MissingPicture(size: 16) } }
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .padding(2)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)

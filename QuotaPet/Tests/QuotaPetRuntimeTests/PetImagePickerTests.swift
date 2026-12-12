@@ -121,4 +121,27 @@ final class PetImagePickerTests: XCTestCase {
         spin(1) { received != nil }
         XCTAssertEqual(received, picture, "选好的图要交给后台处理")
     }
+
+    /// 缺图的形象点了进编辑页，去重新选图或删除；完好的照常选中
+    func testClickingPetWithMissingPictureOpensEditor() throws {
+        let store = CustomPetStore(directory: folder.appendingPathComponent("pets"))
+        let lost = try addPet(to: store), kept = try addPet(to: store)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("pets/\(lost.id)-normal.png"))
+        let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+        let before = settings.officialPetChoice
+        var edited: OfficialPetChoice?
+        let host = show(OfficialSettingsView(settings: settings, customPets: store, stateArt: { choice, state in
+            choice.customID.flatMap { store.image($0, state) }
+        }, onEditPet: { edited = $0 }, family: .codex, onBack: {}))
+        // Codex 自带三款，后面依次是缺图的和完好的
+        try click(host, 195, 105)
+        spin(1) { edited != nil }
+        XCTAssertEqual(edited?.customID, lost.id)
+        XCTAssertEqual(settings.officialPetChoice, before, "缺图的不会被选中")
+        edited = nil
+        try click(host, 244, 105)
+        spin(1) { settings.officialPetChoice != before }
+        XCTAssertEqual(settings.officialPetChoice.customID, kept.id)
+        XCTAssertNil(edited)
+    }
 }

@@ -58,6 +58,10 @@ struct CustomPetEditor: View {
             if store.issue == .unavailable {
                 Text(tr("图库暂时无法写入，请返回设置页重试。", "The library is unavailable. Go back to Settings to retry."))
                     .font(.system(size: 11)).foregroundStyle(.orange)
+            } else if isMissing {
+                Text(tr("默认图找不到了，暂时用内置形象代替。重新选一张就能恢复，名字和其他状态的图不变。",
+                        "The default picture is missing, so a built-in pet is shown for now. Choose a new one to restore this pet. Its name and other pictures stay."))
+                    .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
 
             SettingsCard {
@@ -95,12 +99,16 @@ struct CustomPetEditor: View {
         .onDisappear(perform: saveName)  // 返回、面板收起时存；不在每敲一个字时写盘
     }
 
+    private var isMissing: Bool { store.isMissing(id) }
+
     static func title(_ state: PetState) -> String { state == .normal ? tr("默认", "Default") : state.title }
 
     // MARK: - 取景
 
     private var stage: some View {
         PetThumbnail(image: source.flatMap { CustomPetStore.render($0, crop, points: Self.stage) })
+            .opacity(source == nil && isMissing ? 0 : 1)
+            .overlay { if source == nil, isMissing { MissingPicture(size: 40) } }
             .frame(width: Self.stage, height: Self.stage)
             .background(Color.primary.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -136,10 +144,11 @@ struct CustomPetEditor: View {
                     crop = PetCrop(x: crop.x, y: crop.y, zoom: zoom).clamped(in: source.size)
                 }), in: PetCrop.zoomRange) { editing in if !editing { saveCrop() } }
                     .controlSize(.mini)
+                    .disabled(source == nil)
                     .accessibilityLabel(tr("缩放", "Zoom"))
             }
             HStack(spacing: 6) {
-                Button(tr("换图…", "Replace…")) { pick(state) }
+                Button(state == .normal && isMissing ? tr("重新选图…", "Choose picture…") : tr("换图…", "Replace…")) { pick(state) }
                 if state != .normal {
                     Button(tr("移除", "Remove")) {
                         attempt {
@@ -150,7 +159,8 @@ struct CustomPetEditor: View {
                 }
             }
             .controlSize(.small)
-            Text(tr("\(Self.title(state)) · 拖动图片调整位置", "\(Self.title(state)) · Drag to position"))
+            Text(source == nil ? Self.title(state)
+                 : tr("\(Self.title(state)) · 拖动图片调整位置", "\(Self.title(state)) · Drag to position"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
