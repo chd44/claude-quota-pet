@@ -21,11 +21,13 @@ struct OfficialSettingsView: View {
     /// 鼠标停在哪个头像上，和正在显示预览卡片的那款（停一小会儿才出来，头像之间移动时直接换）
     @State private var hovered: OfficialPetChoice?
     @State private var previewed: OfficialPetChoice?
+    /// 预览先放第几张（渲染预览图用）
+    private let previewStart: Int
 
     init(settings: AppSettings, customPets: CustomPetStore, stateArt: @escaping (OfficialPetChoice, PetState) -> NSImage?,
          onShellSetup: @escaping () -> Void = {}, onAddPet: @escaping (OfficialQuotaEntry) -> Void = { _ in },
          onEditPet: @escaping (OfficialPetChoice) -> Void = { _ in }, appVersion: String? = AppUpdater.currentVersion,
-         family: OfficialQuotaEntry? = nil, previewing: OfficialPetChoice? = nil, onBack: @escaping () -> Void) {
+         family: OfficialQuotaEntry? = nil, previewing: OfficialPetChoice? = nil, previewStart: Int = 0, onBack: @escaping () -> Void) {
         self.settings = settings
         self.customPets = customPets
         self.stateArt = stateArt
@@ -33,6 +35,7 @@ struct OfficialSettingsView: View {
         self.onAddPet = onAddPet
         self.onEditPet = onEditPet
         self.appVersion = appVersion
+        self.previewStart = previewStart
         self.onBack = onBack
         _family = State(initialValue: family ?? settings.officialPetChoice.entry)
         _hovered = State(initialValue: previewing)
@@ -60,8 +63,9 @@ struct OfficialSettingsView: View {
                 .overlay {
                     GeometryReader { card in
                         if let previewed {
-                            PetStatesCard(name: label(previewed), states: states(of: previewed), closeUp: previewed.style != nil,
-                                          isCustom: previewed.customID != nil)
+                            PetPreviewCard(style: settings.petPreview, name: label(previewed), states: states(of: previewed),
+                                           crossfade: previewed.style == nil, isCustom: previewed.customID != nil, start: previewStart)
+                                .id(previewed.rawValue)  // 换一款就从头放
                                 .fixedSize(horizontal: false, vertical: true)
                                 .offset(y: card.size.height + 6)
                                 .transition(.opacity)
@@ -193,6 +197,14 @@ struct OfficialSettingsView: View {
             .help(tr("用自己的图片当宠物", "Use your own picture as a pet"))
             .accessibilityLabel(tr("添加自定义形象", "Add a custom pet"))
         }
+        SettingRow(tr("悬停预览", "Hover preview"),
+                   info: tr("鼠标停在头像上时，自动播放她的各种状态。「大图」看得最清楚；「清单」另外列出全部状态和对应的用量。",
+                            "Hover over a pet to play through its states. “Large” shows the picture biggest; “List” also lists every state with its usage range.")) {
+            Picker(tr("悬停预览", "Hover preview"), selection: $settings.petPreview) {
+                ForEach(PetPreviewStyle.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .compactMenu()
+        }
     }
 
     private func label(_ choice: OfficialPetChoice) -> String {
@@ -214,60 +226,8 @@ struct OfficialSettingsView: View {
         .accessibilityLabel(tr("编辑 \(label(choice))", "Edit \(label(choice))"))
     }
 
-    private func states(of choice: OfficialPetChoice) -> [(PetState, NSImage)] {
+    private func states(of choice: OfficialPetChoice) -> [(state: PetState, image: NSImage)] {
         PetState.allCases.compactMap { state in stateArt(choice, state).map { (state, $0) } }
-    }
-}
-
-/// 悬停预览：这款形象的全部样子
-struct PetStatesCard: View {
-    let name: String
-    let states: [(PetState, NSImage)]
-    /// Claude / Codex 的半身像只有脸在变：放大到脸，缩小了也看得出表情。agy 每张姿势都不同，看整张
-    var closeUp = false
-    /// 自定义形象只列配了图的状态，并说明其余用哪张
-    var isCustom = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(name).font(.system(size: 12, weight: .semibold))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 8) {
-                ForEach(states, id: \.0) { state, image in
-                    VStack(spacing: 2) {
-                        PetThumbnail(image: image).frame(width: 60, height: 60)
-                            .scaleEffect(closeUp ? 1.6 : 1, anchor: UnitPoint(x: 0.5, y: 0.22))
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill((state.mood.map(Level.mood) ?? .pink).opacity(0.13)))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        Text(isCustom ? CustomPetEditor.title(state) : state.title).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-            }
-            if isCustom, states.count <= 8 {  // 格子排到三行时不再加说明，免得超出面板底边
-                Text(tr("没配图的状态都用默认图，点铅笔可以给它们配图。", "States without a picture use the default. Click the pencil to add some."))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(nsColor: .windowBackgroundColor))
-            .shadow(color: .black.opacity(0.22), radius: 10, y: 4))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
-    }
-}
-
-/// 一张宠物图，铺满给它的正方形；没有图时是爪印
-struct PetThumbnail: View {
-    let image: NSImage?
-
-    var body: some View {
-        Image(nsImage: image ?? NSImage(systemSymbolName: "pawprint", accessibilityDescription: nil) ?? NSImage())
-            .resizable()
-            .interpolation(.high)
-            .aspectRatio(contentMode: .fit)
-            .accessibilityHidden(true)
     }
 }
 

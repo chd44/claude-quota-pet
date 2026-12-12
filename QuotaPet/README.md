@@ -50,7 +50,7 @@ agy 的额度以 Gemini 组为准（`AgyQuotaPresentation.primaryWindow`：这�
 
 ## 设置页与自定义形象
 
-设置页 `OfficialSettingsView` 每项一行，说明文字收进 ⓘ（`InfoMark`），只有报错和等系统批准才直接写出来。鼠标停在头像上时，`PetStatesCard` 盖在下面的设置上列出这款的全部 `PetState`（十种心情 + 被戳到、闹别扭）；它不接收鼠标、也不用嵌套弹窗，所以不会来回闪。
+设置页 `OfficialSettingsView` 每项一行，说明文字收进 ⓘ（`InfoMark`），只有报错和等系统批准才直接写出来。鼠标停在头像上时，`PetPreviewCard` 盖在下面的设置上，自动轮播这款的全部 `PetState`（十种心情 + 被戳到、闹别扭），每张停 1.3 秒；排法由「悬停预览」选：「大图」（默认，带她说的话）或「清单」（另列全部状态和对应用量），存在 `petPreviewStyle`；它不接收鼠标、也不用嵌套弹窗，所以不会来回闪。
 
 自定义形象的选择值是 `custom-<claude|codex|agy>-<编号>`：形象三家共用，前缀记下是给哪家选的。`OfficialPetChoice.isAntigravity` 只指 agy 自带的三款，判断是哪家一律用 `entry`。图片和取景由 `CustomPetStore` 存在 `~/Library/Application Support/QuotaPet/CustomPets`（`pets.json` + `<编号>-<状态>.png`，最长边 1024 像素，重新编码时去掉元数据），显示时按 `PetCrop` 裁成正方形。没配图的状态用默认图，图丢了用这家第一款顶上。预览和测试只用临时文件夹，不读本机用户加的图片。
 

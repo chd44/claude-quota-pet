@@ -81,6 +81,10 @@ final class AppSettings: ObservableObject {
     @Published var autoFollowActive: Bool {
         didSet { defaults.set(autoFollowActive, forKey: Keys.autoFollowActive) }
     }
+    /// 设置页里鼠标停在头像上时的预览排法
+    @Published var petPreview: PetPreviewStyle {
+        didSet { defaults.set(petPreview.rawValue, forKey: Keys.petPreview) }
+    }
     /// 每天向 GitHub 查一次有没有新版本（AppUpdate）；有新版时面板和菜单里出现更新按钮
     @Published var checkForUpdates: Bool {
         didSet { defaults.set(checkForUpdates, forKey: Keys.checkForUpdates) }
@@ -178,6 +182,7 @@ final class AppSettings: ObservableObject {
         showCodex = defaults.bool(forKey: Keys.showCodex)
         animatePet = defaults.bool(forKey: Keys.animatePet)
         autoFollowActive = defaults.bool(forKey: Keys.autoFollowActive)
+        petPreview = PetPreviewStyle(rawValue: defaults.string(forKey: Keys.petPreview) ?? "") ?? .stage
         checkForUpdates = defaults.bool(forKey: Keys.checkForUpdates)
         notificationsEnabled = defaults.bool(forKey: Keys.notificationsEnabled)
         thresholds = (defaults.array(forKey: Keys.thresholds) as? [Int]) ?? [75, 90, 100]
@@ -335,6 +340,7 @@ final class AppSettings: ObservableObject {
         static let showCodex = "showCodex"
         static let animatePet = "animatePet"
         static let autoFollowActive = "autoFollowActive"
+        static let petPreview = "petPreviewStyle"
         static let checkForUpdates = "checkForUpdates"
         static let updateLastAttempt = "updateLastAttempt"
         static let updateRateLimitedUntil = "updateRateLimitedUntil"

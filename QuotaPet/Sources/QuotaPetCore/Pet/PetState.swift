@@ -14,6 +14,39 @@ public enum PetState: String, CaseIterable, Sendable {
         default: return mood?.title ?? rawValue
         }
     }
+
+    /// 这个样子时她说的话
+    public var line: String {
+        if let mood { return mood.line }
+        return PetTalk.poked(mood: .normal, count: 1, streak: self == .pout ? PetTalk.annoyedAfter : 1)?.line ?? ""
+    }
+
+    /// 五个档位对应用了多少（PetMood.from）；其余的从趋势或操作来，是 nil
+    public var range: String? {
+        switch self {
+        case .energetic: return "<50%"
+        case .normal: return "50–75%"
+        case .tired: return "75–90%"
+        case .exhausted: return "90–100%"
+        case .sleeping: return tr("用完", "Used up")
+        default: return nil
+        }
+    }
+}
+
+/// 设置页里悬停预览的排法，用户自己选
+public enum PetPreviewStyle: String, CaseIterable, Sendable {
+    /// 一张大图加她说的话
+    case stage
+    /// 大图加全部状态的清单
+    case list
+
+    public var label: String {
+        switch self {
+        case .stage: return tr("大图", "Large")
+        case .list: return tr("清单", "List")
+        }
+    }
 }
 
 extension OfficialPetChoice {

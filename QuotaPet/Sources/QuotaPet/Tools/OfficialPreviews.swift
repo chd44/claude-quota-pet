@@ -138,20 +138,26 @@ enum OfficialPreviews {
             }
             let empty = CustomPetStore(directory: nil)
             // 后面几张是鼠标停在某个头像上时的样子
-            let pages: [(String, OfficialPetChoice?)] = [
-                ("official-settings", nil),
-                ("official-settings-hover", OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!),
-                ("official-settings-hover-agy", .antigravity),
-                ("official-settings-hover-custom", sample),
+            let classic = OfficialPetChoice(rawValue: PetStyle.classic.rawValue)!
+            let pages: [(String, OfficialPetChoice?, PetPreviewStyle, Int)] = [
+                ("official-settings", nil, .stage, 0),
+                ("official-settings-hover", classic, .stage, 0),
+                ("official-settings-hover-agy", .antigravity, .stage, 3),
+                ("official-settings-hover-custom", sample, .stage, 0),
+                ("official-settings-list", classic, .list, 2),
+                ("official-settings-list-agy", .antigravity, .list, 11),
+                ("official-settings-list-custom", sample, .list, 0),
             ]
-            for (name, previewing) in pages {
+            for (name, previewing, style, start) in pages {
+                settings.petPreview = style
                 for dark in [false, true] {
                     let store = previewing?.customID == nil ? empty : store
                     let view = OfficialSettingsView(settings: settings, customPets: store,
                                                     stateArt: { choice, state in
                                                         choice.customID.map { store.image($0, state) } ?? stateArt(choice, state)
                                                     }, appVersion: "0.4.15",
-                                                    family: previewing?.entry, previewing: previewing, onBack: {})
+                                                    family: previewing?.entry, previewing: previewing,
+                                                    previewStart: start, onBack: {})
                     PreviewRenderer.write(PreviewRenderer.renderInWindow(view, dark: dark),
                                           to: dir.appendingPathComponent("\(name)\(lang)\(dark ? "-dark" : "").png"))
                 }

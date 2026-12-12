@@ -112,6 +112,10 @@ for choice in OfficialQuotaEntry.allCases.flatMap(OfficialPetChoice.builtIn(for:
     }
 }
 check(PetMood.allCases.allSatisfy { PetState(rawValue: $0.rawValue)?.mood == $0 }, "每种心情都在预览里")
+check(PetState.allCases.allSatisfy { !$0.line.isEmpty } && PetState.poke.line != PetState.pout.line, "预览里每种样子都有台词")
+check([(0, "<50%"), (49.9, "<50%"), (50, "50–75%"), (75, "75–90%"), (90, "90–100%"), (99.9, "90–100%")].allSatisfy { percent, range in
+    PetState(rawValue: PetMood.from(percent: percent).rawValue)?.range == range
+}, "预览里写的用量范围和心情的档位一致")
 
 // 自定义形象：编号合法、分得清是哪家的、不被当成 agy、重启后还在、删掉后换回自带的
 do {

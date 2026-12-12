@@ -114,9 +114,12 @@ final class CustomPetStoreTests: XCTestCase {
         let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
         settings.selectOfficialPet(try XCTUnwrap(.custom("ab12", for: .codex)))
         settings.selectOfficialEntry(.claude)
+        XCTAssertEqual(settings.petPreview, .stage, "悬停预览默认大图")
+        settings.petPreview = .list
 
         let again = AppSettings(defaults: defaults, allowsSystemActions: false)
         XCTAssertEqual(again.officialPetChoice.entry, .claude)
+        XCTAssertEqual(again.petPreview, .list, "预览排法重启后还在")
         again.selectOfficialEntry(.codex)
         XCTAssertEqual(again.officialPetChoice.customID, "ab12", "看过别家、重启以后仍记得")
         again.forgetCustomPet("ab12")
