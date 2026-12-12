@@ -47,7 +47,7 @@ Claude 的额度来自官方 Claude Code CLI 的 `/usage`。QuotaPet 优先查�
 - **启动参数**固定为 `app-server --disable plugins`，只发三条固定消息：`initialize`、`initialized`、`account/rateLimits/read`。不得加入使用重置卡的接口。答复里只取 `availableCount` 和每张卡的 `status`、`expiresAt`，其余不解析、不保存、不写日志。
 - **找 CLI 的顺序**见 `CodexCLILocator.candidates`：先用桌面端自带的，再找独立安装的；不加载 shell 配置，不搜当前项目目录。CLI 所在目录会放到子进程 PATH 最前面，npm 版才找得到 node。没装 CLI，或 Codex 目录下没有 `sessions`（没用过 Codex），就不启动。
 - **工作目录**是专用空目录 `~/Library/Application Support/QuotaPet/CodexResetCheck`，里面有东西就不查。一次最多等 20 秒、收 1 MB；结束时先关输入让 CLI 自己退出，不退再结束进程。
-- **间隔**：启动时查一次，之后每小时一次；没读到时隔 5、15、30 分钟重试，再回到每小时。手动刷新离上次至少 30 秒。睡眠和断网时不查。
+- **间隔**：启动时查一次，之后每小时一次；没读到时隔 5、15、30 分钟重试，再回到每小时；查询途中或刚失败时网络恢复，离上次开始满 30 秒就提前重试一次。手动刷新离上次至少 30 秒。睡眠和断网时不查，启动时先等第一次网络状态。
 - **缓存**：设置键 `lastCodexResetCredits` 只存张数、到期时间和读取时间，2 小时内有效。关掉设置页的「显示 Codex 重置卡」会取消查询并删掉缓存。
 - **显示**：0 张、不适用或还没查完时整行不出现；没读到时写「暂时没读到」，不当成 0 张。
 
