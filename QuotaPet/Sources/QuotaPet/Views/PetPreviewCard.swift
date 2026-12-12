@@ -1,8 +1,8 @@
 import SwiftUI
 import QuotaPetCore
 
-/// 设置页里鼠标停在头像上时的预览：一次一张大图，自动换样子。两种排法由用户在设置里选（PetPreviewStyle）。
-/// 卡片不接收鼠标，所以里面没有要点的东西
+/// 设置页里鼠标停在头像上时的预览：一次一张大图，自动换样子，也可以两指滑动或滚轮手动翻。两种排法由用户在设置里选（PetPreviewStyle）。
+/// 鼠标可以移进来，在里面停着就一直留着（见 OfficialSettingsView）
 struct PetPreviewCard: View {
     let style: PetPreviewStyle
     let name: String
@@ -15,12 +15,20 @@ struct PetPreviewCard: View {
     var start = 0
 
     @State private var step = 0
+    /// 手动翻了几次：翻过后先停一会儿再接着自动播
+    @State private var swipes = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 每张停多久
     static let interval: TimeInterval = 1.3
+    /// 手动翻过后停多久再接着自动播
+    static let pauseAfterSwipe: TimeInterval = 4
 
-    private var index: Int { states.isEmpty ? 0 : (start + step) % states.count }
+    private var index: Int {
+        guard !states.isEmpty else { return 0 }
+        let item = (start + step) % states.count
+        return item < 0 ? item + states.count : item  // 往回翻过第一张就到最后一张
+    }
     private var state: PetState { states.isEmpty ? .normal : states[index].state }
     private var tint: Color { (state.mood.map(Level.mood) ?? .pink).opacity(0.2) }
 
@@ -37,7 +45,17 @@ struct PetPreviewCard: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(nsColor: .windowBackgroundColor))
             .shadow(color: .black.opacity(0.22), radius: 10, y: 4))
-        .task {  // 卡片收起就停
+        .background {
+            if states.count > 1 {
+                SwipeCatcher { steps in
+                    step += steps
+                    swipes += 1
+                }
+            }
+        }
+        .task(id: swipes) {  // 卡片收起就停
+            if swipes > 0 { try? await Task.sleep(nanoseconds: UInt64((Self.pauseAfterSwipe - Self.interval) * 1_000_000_000)) }
+            if Task.isCancelled { return }
             while states.count > 1 {
                 try? await Task.sleep(nanoseconds: UInt64(Self.interval * 1_000_000_000))
                 if Task.isCancelled { return }
@@ -129,6 +147,8 @@ struct PetPreviewCard: View {
             PetThumbnail(image: states.isEmpty ? nil : states[index].image)
                 .id(crossfade ? index : 0)
                 .transition(.opacity)
+                // 只换脸的直接切：跟着外层动画走的话，系统会逐帧混合两张图，连着翻时明显掉帧
+                .transaction { if !crossfade { $0.animation = nil } }
         }
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: isCustom ? 16 : 0, style: .continuous))

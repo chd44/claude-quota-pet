@@ -21,6 +21,11 @@ struct OfficialSettingsView: View {
     /// 鼠标停在哪个头像上，和正在显示预览卡片的那款（停一小会儿才出来，头像之间移动时直接换）
     @State private var hovered: OfficialPetChoice?
     @State private var previewed: OfficialPetChoice?
+    /// 鼠标在预览卡片里
+    @State private var overCard = false
+    /// 鼠标还在形象那张卡片里（可能只是从一个头像移到另一个）
+    @State private var overPets = false
+    private static let closeFade = Animation.easeOut(duration: 0.1)
     /// 预览先放第几张（渲染预览图用）
     private let previewStart: Int
 
@@ -59,29 +64,47 @@ struct OfficialSettingsView: View {
             .padding(.bottom, 2)
 
             SettingsCard { pets }
-                // 盖在下面的设置上，不挤动布局；不接收鼠标，所以不会抢走头像的悬停状态来回闪
+                .onHover { overPets = $0 }
+                // 盖在下面的设置上，不挤动布局。从头像下沿到卡片之间也算在卡片里，鼠标移过去的路上不会收起
                 .overlay {
                     GeometryReader { card in
                         if let previewed {
-                            PetPreviewCard(style: settings.petPreview, name: label(previewed), states: states(of: previewed),
-                                           crossfade: previewed.style == nil, isCustom: previewed.customID != nil, start: previewStart)
-                                .id(previewed.rawValue)  // 换一款就从头放
-                                .fixedSize(horizontal: false, vertical: true)
-                                .offset(y: card.size.height + 6)
+                            Button(action: closePreview) {  // 想点被盖住的设置：点一下卡片就收起
+                                PetPreviewCard(style: settings.petPreview, name: label(previewed), states: states(of: previewed),
+                                               crossfade: previewed.style == nil, isCustom: previewed.customID != nil, start: previewStart)
+                                    .id(previewed.rawValue)  // 换一款就从头放
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, SettingsCardMetrics.verticalPadding + 6)
+                                    .contentShape(Rectangle())
+                            }
+                                .buttonStyle(QuietButtonStyle())
+                                .focusable(false)
+                                .onHover { overCard = $0 }
+                                .offset(y: card.size.height - SettingsCardMetrics.verticalPadding)
                                 .transition(.opacity)
                         }
                     }
-                    .allowsHitTesting(false)
                 }
                 .zIndex(1)
-                .task(id: hovered?.rawValue) {
-                    let delay = hovered == nil ? 0.12 : previewed == nil ? 0.25 : 0
+                .task(id: hovered?.rawValue ?? (overCard ? "card" : overPets ? "pets" : "")) {
+                    if hovered == nil, overCard { return }  // 鼠标在卡片里：一直留着
+                    // 第一次停一下才出来；出来后在头像间移动很快就换，留一点时间让鼠标路过别的头像去卡片。
+                    // 没停在头像上但还在这张卡片里，多等一会儿，免得经过头像之间的空隙时闪；真离开了就马上收
+                    let delay = hovered == nil ? (overPets ? 0.3 : 0.05) : previewed == nil ? 0.25 : 0.1
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     if Task.isCancelled { return }
-                    withAnimation(.easeOut(duration: 0.14)) { previewed = hovered }
+                    withAnimation(hovered == nil ? Self.closeFade : .easeOut(duration: 0.14)) { previewed = hovered }
                 }
 
             SettingsCard {
+                SettingRow(tr("悬停预览", "Hover preview"),
+                           info: tr("鼠标停在头像上时，自动播放她的各种状态；在头像或预览上两指左右、上下滑动（或滚动滚轮）可以手动翻，点一下预览就收起。「大图」看得最清楚；「清单」另外列出全部状态和对应的用量。",
+                                    "Hover over a pet to play through its states; swipe with two fingers over the pet or the preview (or use the scroll wheel) to flip through them yourself. Click the preview to close it. “Large” shows the picture biggest; “List” also lists every state with its usage range.")) {
+                    Picker(tr("悬停预览", "Hover preview"), selection: $settings.petPreview) {
+                        ForEach(PetPreviewStyle.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .compactMenu()
+                }
                 toggle(tr("自动跟随正在用的那家", "Follow the service in use"),
                        info: tr("Claude Code、Codex 或 agy 一有动静，菜单栏和面板就切到那家；几家同时在用时跟你最近主动发起操作的那家，后台回复抢不走。手动选了之后 10 分钟内不自动切换。",
                                 "When Claude Code, Codex or agy is active, the menu bar and panel switch to it; with several in use, it follows the one you most recently started something in; background replies don’t take it back. A manual choice holds for 10 minutes."),
@@ -197,14 +220,12 @@ struct OfficialSettingsView: View {
             .help(tr("用自己的图片当宠物", "Use your own picture as a pet"))
             .accessibilityLabel(tr("添加自定义形象", "Add a custom pet"))
         }
-        SettingRow(tr("悬停预览", "Hover preview"),
-                   info: tr("鼠标停在头像上时，自动播放她的各种状态。「大图」看得最清楚；「清单」另外列出全部状态和对应的用量。",
-                            "Hover over a pet to play through its states. “Large” shows the picture biggest; “List” also lists every state with its usage range.")) {
-            Picker(tr("悬停预览", "Hover preview"), selection: $settings.petPreview) {
-                ForEach(PetPreviewStyle.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            .compactMenu()
-        }
+    }
+
+    private func closePreview() {
+        hovered = nil
+        overCard = false
+        withAnimation(Self.closeFade) { previewed = nil }
     }
 
     private func label(_ choice: OfficialPetChoice) -> String {
@@ -256,6 +277,13 @@ struct OfficialPetOption: View {
     }
 }
 
+/// 按下去没有任何变化的按钮：整张预览卡片都能点，不该跟着变暗
+private struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+enum SettingsCardMetrics { static let verticalPadding = 9.0 }
+
 /// 没有小标题的设置卡片
 struct SettingsCard<Content: View>: View {
     @ViewBuilder var content: Content
@@ -263,7 +291,7 @@ struct SettingsCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) { content }
             .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.vertical, SettingsCardMetrics.verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
     }

@@ -453,12 +453,11 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
         panelHeight = target
         let size = NSSize(width: 340, height: target)
         if popover.isShown {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.32
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.9, 0.3, 1)
-                context.allowsImplicitAnimation = true
-                popover.animates = true
-                popover.contentSize = size
+            // 高度是界面更新到一半时报上来的：等这次更新画完再伸缩，别在中途又触发一遍布局
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let size = NSSize(width: 340, height: self.panelHeight)  // 连着变时只认最后一次
+                if self.popover.isShown { Self.resize(self.popover, to: size) } else { self.popover.contentSize = size }
             }
         } else {
             popover.contentSize = size
@@ -468,8 +467,32 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
             let top = panel.frame.maxY
             let frame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: size))
             let newFrame = NSRect(x: panel.frame.minX, y: top - frame.height, width: frame.width, height: frame.height)
-            panel.setFrame(newFrame, display: true, animate: panel.isVisible)
+            if panel.isVisible {
+                // 不用 setFrame(animate:)：它在动画放完前一直占着主线程
+                NSAnimationContext.runAnimationGroup { context in
+                    Self.resizeTiming(context)
+                    panel.animator().setFrame(newFrame, display: true)
+                }
+            } else {
+                panel.setFrame(newFrame, display: true)
+            }
         }
+    }
+
+    private static func resizeTiming(_ context: NSAnimationContext) {
+        context.duration = 0.32
+        context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.9, 0.3, 1)
+    }
+
+    /// 弹出的面板平滑伸缩到新尺寸。伸缩期间关掉 animates：开着的话 NSPopover 会先自己放一段占着主线程的动画，切页面时顿一下
+    static func resize(_ popover: NSPopover, to size: NSSize) {
+        NSAnimationContext.runAnimationGroup { context in
+            resizeTiming(context)
+            context.allowsImplicitAnimation = true
+            popover.animates = false
+            popover.contentSize = size
+        }
+        popover.animates = true  // 打开、关闭照旧淡入淡出
     }
 
     /// 下次打开先看额度

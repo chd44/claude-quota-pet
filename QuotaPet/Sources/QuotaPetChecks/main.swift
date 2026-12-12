@@ -143,6 +143,19 @@ do {
           "存错家的形象用这家第一款")
 }
 
+// 悬停预览的手动翻页：左 / 上是下一张，惯性不算，斜着滑不来回跳，滚轮一格一张
+do {
+    var swipe = SwipeStepper()
+    check(swipe.feed(dx: -20, dy: 3, precise: true, began: true) == 0 && swipe.feed(dx: -20, dy: 0, precise: true) == 1, "左滑够远翻到下一张")
+    check(swipe.feed(dx: 0, dy: -90, precise: true) == 0, "认定横滑后不理会竖向")
+    check(swipe.feed(dx: -300, dy: 0, precise: true, momentum: true) == 0, "手指离开后的惯性不翻页")
+    check(swipe.feed(dx: 2, dy: 33, precise: true, began: true) == -1, "往下滑翻回上一张")
+    check(swipe.feed(dx: 0, dy: -20, precise: true, began: true) == 0, "重新开始滑，上次剩的距离不算")
+    check(swipe.feed(dx: 0, dy: 0, precise: true, began: true) == 0 && swipe.feed(dx: -40, dy: 1, precise: true) == 1, "刚放上手指没动时先不认方向")
+    check(swipe.feed(dx: 0, dy: -1, precise: false) == 1 && swipe.feed(dx: 0, dy: 3, precise: false) == -1 && swipe.feed(dx: 0, dy: 0, precise: false) == 0,
+          "滚轮一格翻一张")
+}
+
 // 自定义图片的取景：始终是正方形、不超出原图；图跟着手走
 do {
     let tall = CGSize(width: 600, height: 1000), wide = CGSize(width: 1000, height: 600)
