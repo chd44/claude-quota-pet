@@ -22,6 +22,7 @@
 - **A pet that reacts to your quota**: cheerful when you have plenty, sweating and nervous as you run low, back to full energy after a reset. 11 anime-style pets to choose from in Settings — hover over one to see all 12 of its states — or click **+** to use your own picture.
 - **Follows what you're using**: send a prompt in Claude Code and it switches to Claude; start a Codex turn and it switches to Codex (can be turned off in Settings).
 - **Official numbers only**: Claude and agy are read through each official CLI's `/usage` command; Codex uses the quota fields its server writes into local session logs. No estimates, no guessing your plan.
+- **How many Codex resets you have left, and when they expire**: if you have any, a line appears under your Codex quota. It turns orange within 48 hours of an expiry, and you can click it to list them one by one. View only: to use one, go to the official page (can be turned off in Settings).
 
 ## Install
 
@@ -38,7 +39,8 @@ When a new version is out, an update button appears in the panel; one click down
 - **Keeps no conversation content**: to tell which service you're using, it looks only at file metadata such as write times and sizes for Claude; for agy it also reads the source, type and time that precede the content in step logs, never parsing the content; for Codex it parses each session-log line as JSON and keeps only the event type, time and the quota fields the server reports. Message text from any service is never stored or shown.
 - **Never sends** requests to a model or calls private endpoints.
 - **Custom pet pictures stay on your Mac.** QuotaPet re-encodes them in `~/Library/Application Support/QuotaPet/CustomPets` without location information or the original file path. Nothing is uploaded. You can edit the default name, which comes from the filename. Deleting a pet removes its local copies. If a file was locked or replaced, Settings prompts you to check it and retry. If a pet loses its picture, Settings marks it with “?” so you can replace or delete it, and other pets keep working. QuotaPet pauses writes if it can’t read the library’s records.
-- **Its only network access**: once a day it asks GitHub for this repository's latest version number (with a few limited retries if GitHub can't be reached), sending nothing about your Mac. If GitHub rate-limits it, you can check again by hand once the limit lifts. You can turn this off in Settings.
+- **The only network access QuotaPet makes itself**: once a day it asks GitHub for this repository's latest version number (with a few limited retries if GitHub can't be reached), sending nothing about your Mac. If GitHub rate-limits it, you can check again by hand once the limit lifts. You can turn this off in Settings.
+- **Codex resets are looked up by the official CLI**: at launch and every hour after that, QuotaPet runs the official Codex CLI, which goes online with its own sign-in. QuotaPet never reads your credentials, keeps only the count and expiry times in its local settings, and never uses a reset for you. If you've never used Codex, nothing runs. Turning this off in Settings stops the checks and deletes the saved reading.
 - Everything is open source. “Full behaviour details” below lists exactly which files are read and how often.
 
 The three agy pets are inspired by ZipZipPipe's Gemini catgirl ([original character design](https://www.bilibili.com/opus/1233069202138464289)). This project is not affiliated with Anthropic, OpenAI, or Google.

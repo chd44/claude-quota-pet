@@ -40,6 +40,19 @@ Claude 的额度来自官方 Claude Code CLI 的 `/usage`。QuotaPet 优先查�
 
 「5 小时」不是跨账户不变量。套餐规则及是否存在该窗口以各家官方账户界面为准。agy 使用官方交互式 `/usage`；不得回退为模型提示、CLI 消耗请求、本机日志、第三方中间层或私有端点。
 
+## Codex 重置卡
+
+`CodexResetMonitor` 定时，`CodexResetProbe` 启动官方 Codex CLI，`CodexResetProtocol` 管收发的内容，`CodexResetRow` 画 Codex 页签里那一行。它和额度读数分开：不影响百分比、宠物、菜单栏、自动跟随和活动圆点。
+
+- **启动参数**固定为 `app-server --disable plugins`，只发三条固定消息：`initialize`、`initialized`、`account/rateLimits/read`。不得加入使用重置卡的接口。答复里只取 `availableCount` 和每张卡的 `status`、`expiresAt`，其余不解析、不保存、不写日志。
+- **找 CLI 的顺序**见 `CodexCLILocator.candidates`：先用桌面端自带的，再找独立安装的；不加载 shell 配置，不搜当前项目目录。CLI 所在目录会放到子进程 PATH 最前面，npm 版才找得到 node。没装 CLI，或 Codex 目录下没有 `sessions`（没用过 Codex），就不启动。
+- **工作目录**是专用空目录 `~/Library/Application Support/QuotaPet/CodexResetCheck`，里面有东西就不查。一次最多等 20 秒、收 1 MB；结束时先关输入让 CLI 自己退出，不退再结束进程。
+- **间隔**：启动时查一次，之后每小时一次；没读到时隔 5、15、30 分钟重试，再回到每小时。手动刷新离上次至少 30 秒。睡眠和断网时不查。
+- **缓存**：设置键 `lastCodexResetCredits` 只存张数、到期时间和读取时间，2 小时内有效。关掉设置页的「显示 Codex 重置卡」会取消查询并删掉缓存。
+- **显示**：0 张、不适用或还没查完时整行不出现；没读到时写「暂时没读到」，不当成 0 张。
+
+测试用临时的假 CLI 脚本，不运行真正的 `codex`，也不读 `~/.codex`。`--render-official-previews` 会多生成各种情况的 `official-codex-resets-*.png`。
+
 ## agy 静态美术与发布
 
 0.4.2（build 15）在 `Resources/Pets/agy` 下包含三款的六张中性 PNG：默认棱镜礼装（Prism Regalia）的 `menu.png` / `panel.png`，反重力飞行员（Zero-G Pilot）的 `pilot-menu.png` / `pilot-panel.png`，绣球花匠（Hydrangea Gardener）的 `gardener-menu.png` / `gardener-panel.png`。每组分别用于菜单栏头像和额度面板半身像。图片在本地加载；有效 agy 真实读数可切换额度状态。切换官方入口时更新，Claude 和 Codex 各自记住选过的形象，切回 agy 也恢复上次 agy 款式。agy 形象参考 ZipZipPipe 的「Gemini 娘」。[角色原设](https://www.bilibili.com/opus/1233069202138464289)
