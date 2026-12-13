@@ -45,6 +45,7 @@ Claude 的额度来自官方 Claude Code CLI 的 `/usage`。QuotaPet 优先查�
 `CodexResetMonitor` 定时，`CodexResetProbe` 启动官方 Codex CLI，`CodexResetProtocol` 管收发的内容，`CodexResetRow` 画 Codex 页签里那一行。它和额度读数分开：不影响百分比、宠物、菜单栏、自动跟随和活动圆点。
 
 - **启动参数**固定为 `app-server --disable plugins`，只发三条固定消息：`initialize`、`initialized`、`account/rateLimits/read`。不得加入使用重置卡的接口。答复里只取 `availableCount` 和每张卡的 `status`、`expiresAt`，其余不解析、不保存、不写日志。
+- **启动限时 10 秒**：启动进程是同步调用，可能被系统卡住，所以放在单独的线程、不握锁。到时间就算这次没读到，按失败重试；迟到的 CLI 启动完立刻结束，不发消息。卡住的线程最多同时留 4 个，到上限后暂停启动，等它们返回再恢复。
 - **找 CLI 的顺序**见 `CodexCLILocator.candidates`：先用桌面端自带的，再找独立安装的；不加载 shell 配置，不搜当前项目目录。CLI 所在目录会放到子进程 PATH 最前面，npm 版才找得到 node。没装 CLI，或 Codex 目录下没有 `sessions`（没用过 Codex），就不启动。
 - **工作目录**是专用空目录 `~/Library/Application Support/QuotaPet/CodexResetCheck`，里面有东西就不查。一次最多等 20 秒、收 1 MB；结束时先关输入让 CLI 自己退出，不退再结束进程。
 - **间隔**：启动时查一次，之后每小时一次；没读到时隔 5、15、30 分钟重试，再回到每小时；查询途中或刚失败时网络恢复，离上次开始满 30 秒就提前重试一次。手动刷新离上次至少 30 秒。睡眠和断网时不查，启动时先等第一次网络状态。

@@ -127,6 +127,94 @@ final class CodexResetProbeTests: XCTestCase {
         await assertProcessesEnded()
     }
 
+    /// 启动卡住：release 之前不返回（最多 5 秒，免得测试跟着卡死）
+    private func stuck(_ release: DispatchSemaphore, entered: DispatchSemaphore? = nil, late: LateProcess) -> @Sendable (Process) throws -> Void {
+        { process in
+            entered?.signal()
+            _ = release.wait(timeout: .now() + 5)
+            try process.run()
+            late.set(process.processIdentifier)
+        }
+    }
+
+    private final class LateProcess: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: pid_t = 0
+        func set(_ pid: pid_t) { lock.lock(); value = pid; lock.unlock() }
+        var pid: pid_t { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    private func assertEnded(_ late: LateProcess, line: UInt = #line) async {
+        var ended = false
+        for _ in 0..<250 where !ended {
+            ended = late.pid > 0 && kill(late.pid, 0) == -1 && errno == ESRCH
+            if !ended { try? await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        XCTAssertTrue(ended, "迟到的 CLI 启动后应该被结束", line: line)
+    }
+
+    func testStuckLaunchTimesOutNextQueryWorksAndLateProcessIsEnded() async throws {
+        let release = DispatchSemaphore(value: 0), late = LateProcess()
+        var hanging = try probe()
+        hanging.start = stuck(release, late: late)
+        hanging.launchTimeout = 0.3
+        let started = ProcessInfo.processInfo.systemUptime
+        let result = await hanging.read()
+        XCTAssertEqual(result, .failed)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 2, "启动卡住时到时间就放弃")
+        XCTAssertTrue(pids().isEmpty)
+
+        let next = await (try probe()).read()
+        XCTAssertEqual(count(next), 2, "上一次还卡着，下一次照样能查")
+
+        release.signal()
+        await assertEnded(late)
+        XCTAssertEqual(file("in").components(separatedBy: #""id":1,"#).count - 1, 1, "迟到的 CLI 不再发消息")
+    }
+
+    func testCancelDuringStuckLaunchDoesNotBlockCaller() async throws {
+        let release = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0), late = LateProcess()
+        var hanging = try probe()
+        hanging.start = stuck(release, entered: entered, late: late)
+        let query = hanging
+        let task = Task { await query.read() }
+        let began = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered.wait(timeout: .now() + 3) == .success) }
+        }
+        XCTAssertTrue(began)
+        let started = ProcessInfo.processInfo.systemUptime
+        task.cancel()
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 0.5, "取消（关开关、睡眠、退出）不等启动完成")
+        release.signal()
+        let result = await task.value
+        XCTAssertEqual(result, .failed)
+        await assertEnded(late)
+        XCTAssertEqual(file("in"), "", "取消以后不发消息")
+    }
+
+    /// 卡住的启动占着线程收不回来：到上限就不再启动新的，等它们返回后恢复
+    func testStuckLaunchesAreCappedAndRecover() async throws {
+        let release = DispatchSemaphore(value: 0), gate = CodexLaunchGate(limit: 2)
+        let lates = [LateProcess(), LateProcess()]
+        for late in lates {
+            var hanging = try probe()
+            hanging.start = stuck(release, late: late)
+            hanging.launchTimeout = 0.1
+            hanging.gate = gate
+            let result = await hanging.read()
+            XCTAssertEqual(result, .failed)
+        }
+        var next = try probe()
+        next.gate = gate
+        let blocked = await next.read()
+        XCTAssertEqual(blocked, .failed)
+        XCTAssertTrue(pids().isEmpty, "到上限后不再启动")
+        for _ in lates { release.signal() }
+        for late in lates { await assertEnded(late) }
+        let recovered = await next.read()
+        XCTAssertEqual(count(recovered), 2, "卡住的返回后恢复查询")
+    }
+
     func testMissingBinaryOrUnusedCodexIsNotApplicable() async throws {
         var missing = try probe()
         missing.binary = nil
