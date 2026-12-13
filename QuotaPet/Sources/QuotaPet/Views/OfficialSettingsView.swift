@@ -3,7 +3,7 @@ import SwiftUI
 import QuotaPetCore
 
 /// 正常模式的设置页（面板里点齿轮翻过来）：上面一张形象卡片，下面每项设置一行。
-/// 说明文字都收在标题旁的 ⓘ 里（鼠标停上去才显示），只有出错、等系统批准这类要用户处理的才直接写出来。
+/// 说明文字都收在标题旁的 ⓘ 里（鼠标停上去或点一下才显示），只有出错、等系统批准这类要用户处理的才直接写出来。
 struct OfficialSettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var customPets: CustomPetStore
@@ -123,6 +123,15 @@ struct OfficialSettingsView: View {
             GeneralSettings(settings: settings, onShellSetup: onShellSetup, appVersion: appVersion)
         }
         .padding(14)
+        .overlayPreferenceValue(InfoTip.Key.self) { tip in
+            GeometryReader { page in
+                if let tip {
+                    BesideIcon(icon: page[tip.icon]) { InfoBubble(text: tip.text) }
+                        .accessibilityHidden(true)  // 读屏直接念 ⓘ 上的同一段
+                }
+            }
+            .allowsHitTesting(false)  // 只是说明，不挡下面的开关
+        }
     }
 
     /// 图库出了问题：说明原因，处理好文件后可以重读
@@ -426,17 +435,74 @@ struct SettingRow<Control: View>: View {
     }
 }
 
-/// ⓘ：鼠标停上去显示说明
+/// ⓘ：鼠标停上去或点一下，旁边马上出来说明。不用系统的 .help 提示：它要停住不动等一会儿才出来，点了也没反应，看着像坏的
 struct InfoMark: View {
     let text: String
+    @State private var shown = false
+    @State private var hovering = false
     init(_ text: String) { self.text = text }
 
     var body: some View {
         Image(systemName: "info.circle")
             .font(.system(size: 10.5))
+            .padding(5)  // 图标很小，四周也算停在上面
             .contentShape(Rectangle())
-            .help(text)
+            .onHover { hovering = $0 }
+            .onTapGesture { shown = true }
+            .anchorPreference(key: InfoTip.Key.self, value: .bounds) { shown ? InfoTip(text: text, icon: $0) : nil }
+            .padding(-5)
+            .task(id: hovering) {
+                if hovering { try? await Task.sleep(nanoseconds: 150_000_000) }  // 只是路过时不闪出来
+                if !Task.isCancelled { shown = hovering }
+            }
+            .accessibilityElement()
             .accessibilityLabel(text)
+            .environment(\.isEnabled, true)  // 这一行的开关用不了时，说明照样能看
+    }
+}
+
+/// 正在显示的 ⓘ 说明：由 InfoMark 报上来，设置页统一画在最上层，不被下面的卡片盖住
+private struct InfoTip {
+    let text: String
+    let icon: Anchor<CGRect>
+
+    struct Key: PreferenceKey {
+        static var defaultValue: InfoTip? { nil }
+        static func reduce(value: inout InfoTip?, nextValue: () -> InfoTip?) { value = value ?? nextValue() }
+    }
+}
+
+private struct InfoBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11))
+            .lineSpacing(2)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .windowBackgroundColor))
+                .shadow(color: .black.opacity(0.22), radius: 8, y: 3))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+    }
+}
+
+/// 把说明放在图标下面，放不下就放上面；左右不超出面板
+private struct BesideIcon: Layout {
+    var icon: CGRect
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let margin = 12.0, width = ProposedViewSize(width: min(280, bounds.width - margin * 2), height: nil)
+        for view in subviews {
+            let size = view.sizeThatFits(width)
+            let x = max(margin, min(icon.midX - size.width / 2, bounds.width - margin - size.width))
+            let y = icon.maxY + size.height + margin <= bounds.height ? icon.maxY + 2 : max(margin, icon.minY - 2 - size.height)
+            view.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), proposal: width)
+        }
     }
 }
 
