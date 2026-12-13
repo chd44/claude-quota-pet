@@ -10,6 +10,8 @@ final class PetPreviewHoverTests: XCTestCase {
     private var window: PreviewTestWindow!
     private var host: NSHostingView<AnyView>!
     private var entered = false
+    /// 预览卡片要过图的形象（头像只要 .normal，其余状态只有预览会要）
+    private var previewed: Set<String> = []
 
     override func setUp() async throws {
         _ = NSApplication.shared
@@ -17,17 +19,29 @@ final class PetPreviewHoverTests: XCTestCase {
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)), allowsSystemActions: false)
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
         let view = OfficialSettingsView(settings: settings, customPets: CustomPetStore(directory: nil),
-                                        stateArt: { _, _ in NSImage(size: NSSize(width: 96, height: 96)) }, family: .claude, onBack: {})
+                                        stateArt: { [weak self] choice, state in
+                                            if state != .normal { self?.previewed.insert(choice.rawValue) }
+                                            return NSImage(size: NSSize(width: 96, height: 96))
+                                        }, family: .claude, onBack: {})
         host = NSHostingView(rootView: AnyView(view.frame(width: 340)))
         let size = host.fittingSize
         window = PreviewTestWindow(contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
+        exposeAccessibility(true)
         await wait(0.3)
     }
 
-    override func tearDown() async throws { window.close() }
+    override func tearDown() async throws {
+        exposeAccessibility(false)
+        window.close()
+    }
+
+    /// SwiftUI 只在有读屏在用时才生成读屏节点。一开始就打开，免得切换时多等、错过「快速划过」的时机
+    private func exposeAccessibility(_ on: Bool) {
+        NSApp.accessibilitySetValue(on, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    }
 
     /// 让出主线程，界面和延时任务才会往前走
     private func wait(_ seconds: TimeInterval) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
@@ -50,6 +64,20 @@ final class PetPreviewHoverTests: XCTestCase {
         await wait(0.05)
     }
 
+    /// 点切换条上的一家。胶囊用的是拖动手势，SwiftUI 不认合成的鼠标点击，改走读屏的「按下」，用的是同一个切换回调
+    private func choose(_ entry: OfficialQuotaEntry) throws {
+        // SwiftUI 的读屏节点不声明遵守 NSAccessibilityProtocol，只能动态调用
+        func find(_ element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == entry.serviceName { return element }
+            for child in (element.accessibilityChildren?() ?? nil) ?? [] {
+                if let found = find(child as AnyObject) { return found }
+            }
+            return nil
+        }
+        let tab = try XCTUnwrap(find(host), "切换条上没有 \(entry.serviceName)")
+        XCTAssertEqual(tab.accessibilityPerformPress?(), true)
+    }
+
     private func descendant<T: NSView>(_ type: T.Type, in root: NSView) -> T? {
         if let found = root as? T { return found }
         for view in root.subviews {
@@ -63,13 +91,28 @@ final class PetPreviewHoverTests: XCTestCase {
         await wait(0.5)
         let old = try XCTUnwrap(descendant(SwipeCatcher.CatcherView.self, in: host))
         try await move(170, 60)
-        let tabs = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
-        tabs.selectedSegment = 1
-        XCTAssertTrue(tabs.sendAction(tabs.action, to: tabs.target))
+        try choose(.codex)
         try await move(295, 210)
         await wait(0.7)
         XCTAssertFalse(old.isCatching)
         XCTAssertFalse(showing, "从切换条快速进入卡片也不能留下上一家的预览")
+    }
+
+    /// 三家的头像叠在同一处：点切换条换一家后，同一个位置停着的应该是新那家的形象
+    func testChoosingTabShowsThatFamilysPets() async throws {
+        try await move(45, 105)
+        await wait(0.5)
+        XCTAssertEqual(previewed, [OfficialPetChoice.builtIn(for: .claude)[0].rawValue])
+        for (x, family) in [(170.0, OfficialQuotaEntry.codex), (270.0, .antigravity), (70.0, .claude)] {
+            try await move(x, 60)
+            try choose(family)
+            await wait(0.4)
+            previewed = []
+            try await move(45, 105)
+            await wait(0.5)
+            XCTAssertTrue(showing)
+            XCTAssertEqual(previewed, [OfficialPetChoice.builtIn(for: family)[0].rawValue])
+        }
     }
 
     func testOnlyAvatarAndVisiblePreviewTakeWheelEvents() async throws {

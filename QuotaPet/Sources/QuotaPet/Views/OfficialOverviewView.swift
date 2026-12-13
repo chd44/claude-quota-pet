@@ -545,9 +545,11 @@ extension OfficialQuotaEntry {
 /// 三家服务的切换条：液态玻璃胶囊轨道，选中的那家是一颗明亮的玻璃胶囊。
 /// 和系统分段控件一样：点一下滑过去，也可以按住胶囊左右拖，松手停在离得最近的那家。
 /// 整条只有一颗胶囊（不在各格之间删了再建），切换时不会留下残影。
-/// 每格一行：小圆点 + 服务名 + 百分比。macOS 26 以下退回毛玻璃材质
+/// 每格一行：小圆点 + 服务名 + 百分比；设置页选形象时只有服务名。macOS 26 以下退回毛玻璃材质
 struct OfficialTabs: View {
     var selected: OfficialQuotaEntry
+    /// false：只显示服务名（设置页切换看哪家的形象）
+    var showsReadings = true
     /// 每家最紧张窗口的百分比；没有可靠的官方读数时没有
     var percents: [OfficialQuotaEntry: Double?] = [:]
     /// 读数较旧的几家：数字变灰
@@ -576,7 +578,7 @@ struct OfficialTabs: View {
     var body: some View {
         // 液态玻璃接口只在 macOS 26 SDK（Swift 6.2 起）里有；更旧的工具链（比如 CI）只编毛玻璃版本
         #if compiler(>=6.2)
-        if #available(macOS 26.0, *), !Self.rendersOffscreen {
+        if #available(macOS 26.0, *), !Self.rendersOffscreen, showsReadings {  // 设置页那条在卡片里，用更轻的毛玻璃版
             GlassEffectContainer(spacing: 4) {
                 track {
                     // 选中态：不带颜色的明亮玻璃（带主题色在暗色下会发褐）；浅色下用实白加柔和阴影，才和轨道分得开。
@@ -695,27 +697,32 @@ struct OfficialTabs: View {
                 let on = entry == target
                 let percent = percents[entry] ?? nil
                 HStack(spacing: 5) {
-                        ActivityDot(color: Self.tint(entry), active: active.contains(entry), selected: on,
-                                    fixedFrame: fixedEffectFrame)
-                            .help(active.contains(entry) ? tr("\(entry.serviceName) 正在用", "\(entry.serviceName) is in use") : "")
+                        if showsReadings {
+                            ActivityDot(color: Self.tint(entry), active: active.contains(entry), selected: on,
+                                        fixedFrame: fixedEffectFrame)
+                                .help(active.contains(entry) ? tr("\(entry.serviceName) 正在用", "\(entry.serviceName) is in use") : "")
+                        }
                         Text(entry.tabName)
                             .font(.system(size: 12, weight: on ? .semibold : .medium))
                             .foregroundStyle(on ? .primary : .secondary)
                             .fixedSize()
-                        Text(percent.map { Fmt.percent($0) } ?? "–")
-                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(dimmed.contains(entry) ? Color.secondary : percent.map { Level.text($0) } ?? Color.secondary)
-                            .contentTransition(.numericText())
-                            .fixedSize()  // 名字和数字都不截断
+                        if showsReadings {
+                            Text(percent.map { Fmt.percent($0) } ?? "–")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(dimmed.contains(entry) ? Color.secondary : percent.map { Level.text($0) } ?? Color.secondary)
+                                .contentTransition(.numericText())
+                                .fixedSize()  // 名字和数字都不截断
+                        }
                 }
                 .lineLimit(1)
                 .padding(.horizontal, 6)
-                .frame(maxWidth: .infinity, minHeight: 30)
+                .frame(maxWidth: .infinity, minHeight: showsReadings ? 30 : 24)
                 .background(GeometryReader { proxy in
                     Color.clear.preference(key: TabFramesKey.self, value: [entry: proxy.frame(in: .named(Self.space))])
                 })
-                .help(tr("看 \(entry.serviceName) 的额度", "Show \(entry.serviceName) usage"))
+                .help(showsReadings ? tr("看 \(entry.serviceName) 的额度", "Show \(entry.serviceName) usage")
+                                    : tr("看 \(entry.serviceName) 的形象", "Show \(entry.serviceName) pets"))
                 // 开了「全键盘控制」时每格能用 Tab 选到（和按钮一样，平时不抢焦点）：空格 / 回车切过去，左右方向键换到相邻那家。
                 // 系统的方形焦点框换成贴合胶囊的描边
                 .focusable(interactions: .activate)
@@ -729,7 +736,7 @@ struct OfficialTabs: View {
                 // 手势挂在整条上，读屏时每格仍是一个能按的按钮
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(entry.serviceName)
-                .accessibilityValue(percent.map { Fmt.percent($0) } ?? tr("未知", "Unknown"))
+                .accessibilityValue(showsReadings ? percent.map { Fmt.percent($0) } ?? tr("未知", "Unknown") : "")
                 .accessibilityAddTraits(entry == selected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction { onSelect(entry) }
             }

@@ -120,100 +120,15 @@ struct OfficialSettingsView: View {
                                    "Some files were locked or replaced and weren’t deleted. Check them and retry."))
             }
 
-            SettingsCard {
-                SettingRow(tr("悬停预览", "Hover preview"),
-                           info: tr("鼠标停在头像上时，自动播放她的各种状态；在头像或预览上两指左右、上下滑动（或滚动滚轮）可以手动翻，点一下预览就收起。「大图」看得最清楚；「清单」另外列出全部状态和对应的用量。",
-                                    "Hover over a pet to play through its states; swipe with two fingers over the pet or the preview (or use the scroll wheel) to flip through them yourself. Click the preview to close it. “Large” shows the picture biggest; “List” also lists every state with its usage range.")) {
-                    Picker(tr("悬停预览", "Hover preview"), selection: $settings.petPreview) {
-                        ForEach(PetPreviewStyle.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .compactMenu()
-                }
-                toggle(tr("自动跟随正在用的那家", "Follow the service in use"),
-                       info: tr("Claude Code、Codex 或 agy 一有动静，菜单栏和面板就切到那家；几家同时在用时跟你最近主动发起操作的那家，后台回复抢不走。手动选了之后 10 分钟内不自动切换。",
-                                "When Claude Code, Codex or agy is active, the menu bar and panel switch to it; with several in use, it follows the one you most recently started something in; background replies don’t take it back. A manual choice holds for 10 minutes."),
-                       isOn: $settings.autoFollowActive)
-                SettingRow(tr("宠物旁边显示", "Next to the pet"),
-                           info: tr("只显示官方读数；没有可靠读数时只显示宠物。agy 只有「最紧张」一种数字。",
-                                    "Official readings only; without a reliable reading only the pet shows. agy always shows its tightest window.")) {
-                    Picker(tr("宠物旁边显示", "Next to the pet"), selection: $settings.menuBarText) {
-                        ForEach(MenuBarTextMode.allCases) { Text($0.label).tag($0) }
-                    }
-                    .compactMenu()
-                }
-            }
-
-            SettingsCard { startup }
-
-            SettingsCard {
-                SettingRow(tr("语言", "Language")) {
-                    Picker(tr("语言", "Language"), selection: $settings.language) {
-                        Text(tr("跟随系统", "System")).tag(Language?.none)
-                        ForEach(Language.allCases) { Text($0.nativeName).tag(Language?.some($0)) }
-                    }
-                    .compactMenu()
-                }
-                toggle(tr("显示 Codex 重置卡", "Show Codex resets"),
-                       info: tr("每小时通过官方 Codex CLI 查一次还有几张、何时到期。只查看，不会使用。",
-                                "Checks hourly through the official Codex CLI how many resets you have and when they expire. View only; it never uses one."),
-                       isOn: $settings.showCodexResets)
-                toggle(tr("每天检查新版本", "Check for updates daily"),
-                       info: tr("每天向 GitHub 查一次 QuotaPet 的最新版本号，不发送任何本机信息。有新版时面板里出现更新按钮，点了才下载，校验后替换并重新打开。",
-                                "Once a day, asks GitHub for QuotaPet’s latest version number and sends nothing about this Mac. When there’s a new version an update button appears in the panel; it only downloads when you click it, then verifies, replaces and reopens the app."),
-                       isOn: $settings.checkForUpdates)
-            }
-
-            HStack(spacing: 4) {
-                Text("QuotaPet \(appVersion ?? tr("开发版本", "development build"))").monospacedDigit().textSelection(.enabled)
-                Spacer(minLength: 8)
-                Text(tr("只用官方读数，不读凭据和对话", "Official readings only"))
-                InfoMark(tr("数据只来自官方读数：Claude Code CLI 和 agy CLI 的 /usage（由官方 CLI 自己联网），以及 Codex 日志里服务器给的读数。QuotaPet 只在检查和下载新版本时访问 GitHub，不读登录凭据和对话内容。",
-                            "Data comes only from official readings: the Claude Code and agy CLIs’ /usage (the official CLIs do the network calls) and the readings Codex logs from its server. QuotaPet itself only contacts GitHub to check for and download new versions, and reads no credentials or conversation content."))
-            }
-            .font(.system(size: 10.5))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, 2)
+            GeneralSettings(settings: settings, onShellSetup: onShellSetup, appVersion: appVersion)
         }
         .padding(14)
-    }
-
-    private func toggle(_ title: String, info: String? = nil, isOn: Binding<Bool>) -> some View {
-        SettingRow(title, info: info) {
-            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
-        }
-    }
-
-    // MARK: - 启动方式
-
-    @ViewBuilder private var startup: some View {
-        toggle(tr("随 Claude / Codex 桌面端启动", "Start with Claude / Codex desktop"),
-               info: tr("轻量后台助手只等 macOS 的应用启动事件；手动退出后暂停，重新打开恢复。",
-                        "A lightweight helper waits for macOS app-launch events. Quitting pauses it until you reopen QuotaPet."),
-               isOn: Binding(get: { settings.desktopAutoLaunch || settings.desktopAutoLaunchNeedsApproval },
-                             set: { settings.desktopAutoLaunch = $0 }))
-            .disabled(!settings.allowsSystemActions)
-        if let error = settings.desktopAutoLaunchError { warning(error) }
-        toggle(tr("登录时启动", "Open at login"),
-               isOn: Binding(get: { settings.launchAtLogin }, set: { settings.launchAtLogin = $0 }))
-            .disabled(!settings.allowsSystemActions)
-        if let error = settings.launchAtLoginError { warning(error) }
-        if settings.desktopAutoLaunchNeedsApproval || settings.launchAtLoginNeedsApproval {
-            Button(tr("前往系统设置允许登录项…", "Allow login items in System Settings…")) {
-                SMAppService.openSystemSettingsLoginItems()
-            }
-            .buttonStyle(.link)
-            .font(.system(size: 11))
-        }
-        SettingRow(tr("随终端命令启动", "Start with terminal commands"),
-                   info: tr("运行 claude 或 codex 时带起宠物", "Bring up the pet when you run claude or codex")) {
-            Button(tr("设置…", "Set Up…"), action: onShellSetup).controlSize(.small)
-        }
     }
 
     /// 图库出了问题：说明原因，处理好文件后可以重读
     private func libraryNotice(_ text: String) -> some View {
         HStack {
-            warning(text)
+            SettingsWarning(text: text)
             Spacer(minLength: 8)
             Button(tr("重试", "Retry")) {
                 closePreview()
@@ -223,27 +138,35 @@ struct OfficialSettingsView: View {
         }
     }
 
-    private func warning(_ text: String) -> some View {
-        Text(text).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: - 宠物形象
 
     /// 切换看哪家的形象 + 一排头像。点一个形象，宠物和菜单栏就跟着那一家；每家记得自己选过的形象
     @ViewBuilder private var pets: some View {
-        Picker(tr("宠物形象", "Pet"), selection: $family) {
-            ForEach(OfficialQuotaEntry.allCases, id: \.self) { Text($0.tabName).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .onChange(of: family) { _, _ in
+        // 和主面板同一种滑动胶囊：系统的分段控件直接跳过去，显得顿
+        OfficialTabs(selected: family, showsReadings: false) { entry in
             hovered = nil
             overCard = false
             previewed = nil
+            family = entry
         }
-        .labelsHidden()
-        let remembered = settings.officialSelection.choice(for: family)
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
-            ForEach(OfficialPetChoice.builtIn(for: family) + customPets.pets.compactMap { .custom($0.id, for: family) }, id: \.rawValue) { choice in
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(tr("宠物形象", "Pet"))
+        // 三家的头像都先摆好，切换时只换显示哪一排：当场新建一排会让滑动一开始就顿一下
+        ShownOnly(shown: OfficialQuotaEntry.allCases.firstIndex(of: family) ?? 0) {
+            ForEach(OfficialQuotaEntry.allCases, id: \.self) { entry in
+                petGrid(entry)
+                    .opacity(entry == family ? 1 : 0)
+                    .disabled(entry != family)
+                    .allowsHitTesting(entry == family)
+                    .accessibilityHidden(entry != family)
+            }
+        }
+    }
+
+    private func petGrid(_ entry: OfficialQuotaEntry) -> some View {
+        let remembered = settings.officialSelection.choice(for: entry)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
+            ForEach(OfficialPetChoice.builtIn(for: entry) + customPets.pets.compactMap { .custom($0.id, for: entry) }, id: \.rawValue) { choice in
                 let missing = isMissing(choice)
                 OfficialPetOption(label: missing ? tr("\(label(choice))，图片丢失", "\(label(choice)), picture missing") : label(choice),
                                   image: stateArt(choice, .normal), isSelected: choice == remembered,
@@ -258,11 +181,11 @@ struct OfficialSettingsView: View {
                     if choice.customID != nil, choice == remembered || choice == hovered { editBadge(choice) }
                 }
                 .onHover { inside in
-                    if inside { hovered = choice } else if hovered == choice { hovered = nil }
+                    if inside, entry == family { hovered = choice } else if hovered == choice { hovered = nil }
                 }
             }
             Button {
-                if let url = onChooseImage() { chosen = ChosenPicture(target: family, url: url) }
+                if let url = onChooseImage() { chosen = ChosenPicture(target: entry, url: url) }
             } label: {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -311,6 +234,123 @@ struct OfficialSettingsView: View {
 
     private func states(of choice: OfficialPetChoice) -> [(state: PetState, image: NSImage)] {
         PetState.allCases.compactMap { state in stateArt(choice, state).map { (state, $0) } }
+    }
+}
+
+/// 形象卡片下面的各项设置和页脚。单独一个 View：切换看哪家的形象时，这些下拉菜单和开关不跟着重算
+private struct GeneralSettings: View {
+    @ObservedObject var settings: AppSettings
+    var onShellSetup: () -> Void
+    var appVersion: String?
+
+    @ViewBuilder var body: some View {
+        SettingsCard {
+            SettingRow(tr("悬停预览", "Hover preview"),
+                       info: tr("鼠标停在头像上时，自动播放她的各种状态；在头像或预览上两指左右、上下滑动（或滚动滚轮）可以手动翻，点一下预览就收起。「大图」看得最清楚；「清单」另外列出全部状态和对应的用量。",
+                                "Hover over a pet to play through its states; swipe with two fingers over the pet or the preview (or use the scroll wheel) to flip through them yourself. Click the preview to close it. “Large” shows the picture biggest; “List” also lists every state with its usage range.")) {
+                Picker(tr("悬停预览", "Hover preview"), selection: $settings.petPreview) {
+                    ForEach(PetPreviewStyle.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .compactMenu()
+            }
+            toggle(tr("自动跟随正在用的那家", "Follow the service in use"),
+                   info: tr("Claude Code、Codex 或 agy 一有动静，菜单栏和面板就切到那家；几家同时在用时跟你最近主动发起操作的那家，后台回复抢不走。手动选了之后 10 分钟内不自动切换。",
+                            "When Claude Code, Codex or agy is active, the menu bar and panel switch to it; with several in use, it follows the one you most recently started something in; background replies don’t take it back. A manual choice holds for 10 minutes."),
+                   isOn: $settings.autoFollowActive)
+            SettingRow(tr("宠物旁边显示", "Next to the pet"),
+                       info: tr("只显示官方读数；没有可靠读数时只显示宠物。agy 只有「最紧张」一种数字。",
+                                "Official readings only; without a reliable reading only the pet shows. agy always shows its tightest window.")) {
+                Picker(tr("宠物旁边显示", "Next to the pet"), selection: $settings.menuBarText) {
+                    ForEach(MenuBarTextMode.allCases) { Text($0.label).tag($0) }
+                }
+                .compactMenu()
+            }
+        }
+
+        SettingsCard { startup }
+
+        SettingsCard {
+            SettingRow(tr("语言", "Language")) {
+                Picker(tr("语言", "Language"), selection: $settings.language) {
+                    Text(tr("跟随系统", "System")).tag(Language?.none)
+                    ForEach(Language.allCases) { Text($0.nativeName).tag(Language?.some($0)) }
+                }
+                .compactMenu()
+            }
+            toggle(tr("显示 Codex 重置卡", "Show Codex resets"),
+                   info: tr("每小时通过官方 Codex CLI 查一次还有几张、何时到期。只查看，不会使用。",
+                            "Checks hourly through the official Codex CLI how many resets you have and when they expire. View only; it never uses one."),
+                   isOn: $settings.showCodexResets)
+            toggle(tr("每天检查新版本", "Check for updates daily"),
+                   info: tr("每天向 GitHub 查一次 QuotaPet 的最新版本号，不发送任何本机信息。有新版时面板里出现更新按钮，点了才下载，校验后替换并重新打开。",
+                            "Once a day, asks GitHub for QuotaPet’s latest version number and sends nothing about this Mac. When there’s a new version an update button appears in the panel; it only downloads when you click it, then verifies, replaces and reopens the app."),
+                   isOn: $settings.checkForUpdates)
+        }
+
+        HStack(spacing: 4) {
+            Text("QuotaPet \(appVersion ?? tr("开发版本", "development build"))").monospacedDigit().textSelection(.enabled)
+            Spacer(minLength: 8)
+            Text(tr("只用官方读数，不读凭据和对话", "Official readings only"))
+            InfoMark(tr("数据只来自官方读数：Claude Code CLI 和 agy CLI 的 /usage（由官方 CLI 自己联网），以及 Codex 日志里服务器给的读数。QuotaPet 只在检查和下载新版本时访问 GitHub，不读登录凭据和对话内容。",
+                        "Data comes only from official readings: the Claude Code and agy CLIs’ /usage (the official CLIs do the network calls) and the readings Codex logs from its server. QuotaPet itself only contacts GitHub to check for and download new versions, and reads no credentials or conversation content."))
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(.tertiary)
+        .padding(.horizontal, 2)
+    }
+
+    private func toggle(_ title: String, info: String? = nil, isOn: Binding<Bool>) -> some View {
+        SettingRow(title, info: info) {
+            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+        }
+    }
+
+    // MARK: - 启动方式
+
+    @ViewBuilder private var startup: some View {
+        toggle(tr("随 Claude / Codex 桌面端启动", "Start with Claude / Codex desktop"),
+               info: tr("轻量后台助手只等 macOS 的应用启动事件；手动退出后暂停，重新打开恢复。",
+                        "A lightweight helper waits for macOS app-launch events. Quitting pauses it until you reopen QuotaPet."),
+               isOn: Binding(get: { settings.desktopAutoLaunch || settings.desktopAutoLaunchNeedsApproval },
+                             set: { settings.desktopAutoLaunch = $0 }))
+            .disabled(!settings.allowsSystemActions)
+        if let error = settings.desktopAutoLaunchError { SettingsWarning(text: error) }
+        toggle(tr("登录时启动", "Open at login"),
+               isOn: Binding(get: { settings.launchAtLogin }, set: { settings.launchAtLogin = $0 }))
+            .disabled(!settings.allowsSystemActions)
+        if let error = settings.launchAtLoginError { SettingsWarning(text: error) }
+        if settings.desktopAutoLaunchNeedsApproval || settings.launchAtLoginNeedsApproval {
+            Button(tr("前往系统设置允许登录项…", "Allow login items in System Settings…")) {
+                SMAppService.openSystemSettingsLoginItems()
+            }
+            .buttonStyle(.link)
+            .font(.system(size: 11))
+        }
+        SettingRow(tr("随终端命令启动", "Start with terminal commands"),
+                   info: tr("运行 claude 或 codex 时带起宠物", "Bring up the pet when you run claude or codex")) {
+            Button(tr("设置…", "Set Up…"), action: onShellSetup).controlSize(.small)
+        }
+    }
+}
+
+private struct SettingsWarning: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 几份内容叠在一起，只按正在显示的那份算大小（别家自定义形象多、排得高时不留空白）
+private struct ShownOnly: Layout {
+    var shown: Int
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.indices.contains(shown) ? subviews[shown].sizeThatFits(proposal) : .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil)) }
     }
 }
 
