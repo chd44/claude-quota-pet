@@ -103,6 +103,8 @@ enum OfficialPreviews {
             let lang = language == .zhHans ? "" : "-\(language.rawValue)"
             let updates: [(String, UpdateStatus)] = [
                 ("official-update", .available(offer)),
+                // 还没有安装包信息（取它时被限流，或重启后只记得版本号）：点了先重查
+                ("official-update-no-package", .available(UpdateOffer(version: "0.4.5", pageURL: AppUpdate.releasesPage, download: nil))),
                 ("official-update-failed", .failed(offer, tr("下载失败", "Download failed"))),
                 // 检查更新被 GitHub 限流、手动重查中、重查非限流失败：到时间前给发布页，到时间后给「重新检查」
                 ("official-update-ratelimited", .rateLimited(until: now.addingTimeInterval(40 * 60))),

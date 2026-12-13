@@ -132,6 +132,13 @@ public enum AppUpdate {
         return chosen.download != nil ? .install(chosen) : .openPage(chosen)
     }
 
+    /// 重启后接着显示已经查到的新版本：只认比正在用的新的。不带安装包信息，点「更新」时再向 GitHub 要
+    public static func rememberedOffer(version: String?, current: String?) -> UpdateOffer? {
+        guard let version = version.flatMap({ AppVersion($0) }), let current = current.flatMap({ AppVersion($0) }),
+              version > current else { return nil }
+        return UpdateOffer(version: version.description, pageURL: releasesPage, download: nil)
+    }
+
     public static func isSameVersion(_ a: UpdateOffer, _ b: UpdateOffer) -> Bool {
         guard let x = AppVersion(a.version), let y = AppVersion(b.version) else { return a.version == b.version }
         return x == y
@@ -394,12 +401,16 @@ public struct AppUpdateMachine: Equatable, Sendable {
     public private(set) var retryAt: Date?
     /// 这个 24 小时窗口里已经连续暂时性失败的次数；超过退避表长度就算这天查过了
     public private(set) var transientFailures = 0
+    /// 已经查到、还没装的新版本；版本号存在本机设置里，重启后（当天不再重查）按钮还在
+    public private(set) var known: UpdateOffer?
     public private(set) var checking = false
     public private(set) var generation = 0
     private var manualInFlight = false
 
-    public init(lastAttempt: Date? = nil, rateLimitedUntil: Date? = nil, retryAt: Date? = nil, transientFailures: Int = 0) {
+    public init(lastAttempt: Date? = nil, rateLimitedUntil: Date? = nil, retryAt: Date? = nil, transientFailures: Int = 0,
+                known: UpdateOffer? = nil) {
         self.lastAttempt = lastAttempt
+        self.known = known
         self.rateLimitedUntil = rateLimitedUntil
         // 设置里读出来的次数不合理（负数、超出退避表）就当没有，按最保守的「从头退避」处理不会多发请求
         if (1...AppUpdate.transientBackoff.count).contains(transientFailures), retryAt != nil {
@@ -422,12 +433,13 @@ public struct AppUpdateMachine: Equatable, Sendable {
         transientFailures = 0
     }
 
-    /// 启动或重新打开检查开关时：先清掉过期 / 异常的限流记录；已到自动检查周期（且不在退避期）就直接静默查询，
+    /// 启动或重新打开检查开关时：先显示已经查到的新版本；再清掉过期 / 异常的限流记录；已到自动检查周期（且不在退避期）就直接静默查询，
     /// 否则在还没有其他状态时恢复限流提示（不盖掉已查到的新版本）
     public mutating func start(enabled: Bool, now: Date) -> Int? {
         let validLimit = AppUpdate.restoredRateLimit(rateLimitedUntil, now: now)
         if validLimit == nil { rateLimitedUntil = nil }
         guard enabled, !status.busy else { return nil }
+        if status == .none, let known { status = .available(known) }
         if !checking, autoCheckDue(now: now) {
             return beginFetch(manual: false)
         }
@@ -475,7 +487,13 @@ public struct AppUpdateMachine: Equatable, Sendable {
             lastAttempt = now
             rateLimitedUntil = nil
             clearRetry()
-            if case .available(let offer) = result { status = .available(offer) } else { status = .none }
+            if case .available(let offer) = result {
+                status = .available(offer)
+                known = offer
+            } else {
+                status = .none
+                known = nil
+            }
         case .rateLimited(let until):
             lastAttempt = now
             clearRetry()
@@ -498,6 +516,7 @@ public struct AppUpdateMachine: Equatable, Sendable {
             // 跳转已确认有新版、只是 API 没答复：先把按钮显示出来（去发布页），重试时再补安装包信息
             if let offer, status.offer.map({ AppUpdate.isNewer(offer, than: $0) }) ?? true {
                 status = .available(offer)
+                known = offer
             } else if wasManual, status.offer == nil {
                 status = .recheckFailed(until: now.addingTimeInterval(AppUpdate.rateLimitMinimum))
             }
@@ -548,9 +567,15 @@ public struct AppUpdateMachine: Equatable, Sendable {
         }
         let plan = AppUpdate.installPlan(shown: shown, fresh: fresh)
         switch plan {
-        case .install(let offer): status = .downloading(offer)
-        case .openPage(let offer): status = .available(offer)
-        case .upToDate: status = .none
+        case .install(let offer):
+            status = .downloading(offer)
+            known = offer
+        case .openPage(let offer):
+            status = .available(offer)
+            known = offer
+        case .upToDate:
+            status = .none
+            known = nil
         }
         return plan
     }

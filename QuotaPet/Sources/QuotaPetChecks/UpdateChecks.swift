@@ -350,6 +350,20 @@ func checkAppUpdate() {
         if let gP2 { partial.finishFetch(generation: gP2, outcome: .checked(.available(full)), enabled: true, now: now.addingTimeInterval(backoff[0])) }
         check(partial.status == .available(full) && partial.retryAt == nil, "重试拿到 API 答复：换成带安装包的版本，可自动安装")
 
+        // 记住已经查到的新版本：重启后当天不重查，按钮也还在；限流提示不盖掉它
+        let remembered = AppUpdate.rememberedOffer(version: "v0.4.5", current: "0.4.4")
+        check(partial.known == full && remembered == sample
+              && ["0.4.4", "0.4.3", "", "0.5.0-beta", "abc"].allSatisfy { AppUpdate.rememberedOffer(version: $0, current: "0.4.4") == nil }
+              && AppUpdate.rememberedOffer(version: nil, current: "0.4.4") == nil && AppUpdate.rememberedOffer(version: "0.4.5", current: nil) == nil,
+              "重启后只恢复比正在用的新的正式版本号，且不带安装包信息")
+        var relaunched = AppUpdateMachine(lastAttempt: now, rateLimitedUntil: now.addingTimeInterval(1800), known: remembered)
+        check(relaunched.start(enabled: false, now: now) == nil && relaunched.status == .none, "关着检查开关时不显示记住的版本")
+        check(relaunched.start(enabled: true, now: now) == nil && relaunched.status == .available(sample),
+              "当天重启：不发请求，显示记住的新版本而不是限流提示")
+        _ = relaunched.beginPreparing(sample)
+        check(relaunched.finishPreparing(sample, fresh: .checked(.upToDate), now: now) == .upToDate && relaunched.known == nil,
+              "GitHub 说已是最新：忘掉记住的版本")
+
         // 手动重查遇暂时性失败：如实提示、不动自动重试记账
         var manual = AppUpdateMachine(lastAttempt: now, rateLimitedUntil: now.addingTimeInterval(60), retryAt: nil, transientFailures: 0)
         _ = manual.start(enabled: true, now: now.addingTimeInterval(10))

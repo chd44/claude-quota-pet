@@ -531,12 +531,10 @@ final class AppUpdaterTests: XCTestCase {
                                  openURL: { opened.append($0) })
         let oldPage = URL(string: "https://github.com/\(AppUpdate.repository)/releases/tag/v0.4.13")!
         let old = UpdateOffer(version: "0.4.13", pageURL: oldPage, download: nil)
-        // 安装失败、只能去发布页的旧版本：都打开「最新版」发布页，不打开早先那版的页面
+        // 安装失败的旧版本：打开「最新版」发布页，不打开早先那版的页面
         state.update = .failed(old, "下载失败")
         updater.performPrimaryAction()
-        state.update = .available(old)
-        updater.performPrimaryAction()
-        XCTAssertEqual(opened, [AppUpdate.releasesPage, AppUpdate.releasesPage])
+        XCTAssertEqual(opened, [AppUpdate.releasesPage])
         // 正在确认最新版 / 下载 / 安装时，再点不起作用
         opened.removeAll()
         for busy in [UpdateStatus.preparing(old), .downloading(old), .installing(old)] {
@@ -631,6 +629,106 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(spy.installed, [])
         XCTAssertEqual(spy.opened, [])
         XCTAssertEqual(state.update, .none)
+    }
+
+    /// 早先取安装包信息时被限流：限流过去后点「更新」要重新问 GitHub，拿到就在 App 内更新
+    func testClickingUpdateRechecksWhenPackageInfoWasMissing() async {
+        for newest in ["0.4.13", "0.4.14"] {
+            let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+            let (spy, _) = await clickUpdate(shown: pageOnly("0.4.13"), fresh: { .checked(.available(self.full(newest))) },
+                                             settings: settings) { spy, _ in !spy.installed.isEmpty || !spy.opened.isEmpty }
+            XCTAssertEqual(spy.installed, [newest])
+            XCTAssertEqual(spy.opened, [])
+        }
+    }
+
+    func testClickingUpdateOpensReleasePageWhenPackageInfoIsStillMissing() async {
+        let outcomes: [AppUpdate.Outcome] = [.checked(.available(pageOnly("0.4.13"))), .transient(nil), .offline, .failed,
+                                             .rateLimited(until: Date(timeIntervalSince1970: 1_800_003_600))]
+        for outcome in outcomes {
+            let settings = AppSettings(defaults: TransientDefaults(), allowsSystemActions: false)
+            let (spy, state) = await clickUpdate(shown: pageOnly("0.4.13"), fresh: { outcome },
+                                                 settings: settings) { spy, _ in !spy.opened.isEmpty }
+            XCTAssertEqual(spy.statuses.first, .preparing(pageOnly("0.4.13")), "先重查再打开网页：\(outcome)")
+            XCTAssertEqual(spy.installed, [], "\(outcome)")
+            XCTAssertEqual(spy.opened, [AppUpdate.releasesPage], "\(outcome)")
+            XCTAssertEqual(state.update, .available(pageOnly("0.4.13")), "按钮还在，可以再点：\(outcome)")
+        }
+    }
+
+    // MARK: - 已经查到的新版本：重启后按钮还在
+
+    private func restart(_ defaults: TransientDefaults, current: String, at now: Date, pending: PendingUpdateFetch) -> (AppUpdater, AppSettings, OfficialPanelState) {
+        let settings = AppSettings(defaults: defaults, allowsSystemActions: false)
+        let state = OfficialPanelState()
+        let updater = AppUpdater(settings: settings, state: state, currentVersion: { current }, now: { now },
+                                 fetchLatest: { await pending.fetch($0, $1) }, openURL: { _ in }, observesNetwork: false)
+        updater.start()
+        return (updater, settings, state)
+    }
+
+    func testFoundVersionSurvivesRestartUntilInstalled() async {
+        let defaults = TransientDefaults()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let pending = PendingUpdateFetch()
+        let (first, _, firstState) = restart(defaults, current: "0.4.12", at: start, pending: pending)
+        let began = await waitFor { await pending.calls == 1 }
+        XCTAssertTrue(began)
+        await pending.finish(.checked(.available(full("0.4.13"))))
+        let found = await waitFor { firstState.update == .available(self.full("0.4.13")) }
+        XCTAssertTrue(found)
+        first.stop()
+
+        // 当天重启：不重查，按钮照样在
+        let (second, settings, state) = restart(defaults, current: "0.4.12", at: start.addingTimeInterval(3600), pending: pending)
+        XCTAssertEqual(state.update.offer?.version, "0.4.13")
+        XCTAssertFalse(state.update.busy)
+        // 关掉检查开关就收起，重新打开又出来
+        settings.checkForUpdates = false
+        second.settingChanged()
+        XCTAssertEqual(state.update, .none)
+        settings.checkForUpdates = true
+        second.settingChanged()
+        XCTAssertEqual(state.update.offer?.version, "0.4.13")
+        second.stop()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let calls = await pending.calls
+        XCTAssertEqual(calls, 1, "没满一天，重启和开关都不发请求")
+
+        // 装好以后：不再提示，记录也清掉
+        let (third, _, thirdState) = restart(defaults, current: "0.4.13", at: start.addingTimeInterval(7200), pending: pending)
+        XCTAssertEqual(thirdState.update, .none)
+        third.stop()
+        let (fourth, _, fourthState) = restart(defaults, current: "0.4.12", at: start.addingTimeInterval(7300), pending: pending)
+        XCTAssertEqual(fourthState.update, .none, "清掉的记录不会再出来")
+        fourth.stop()
+        await pending.finishAll()
+    }
+
+    func testRememberedVersionIsDroppedWhenGitHubSaysAlreadyLatest() async {
+        let defaults = TransientDefaults()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let pending = PendingUpdateFetch()
+        let (first, _, firstState) = restart(defaults, current: "0.4.12", at: start, pending: pending)
+        _ = await waitFor { await pending.calls == 1 }
+        await pending.finish(.checked(.available(pageOnly("0.4.13"))))
+        _ = await waitFor { firstState.update.offer != nil }
+        first.stop()
+
+        // 第二天启动：先显示记住的，同时重查；GitHub 说已是最新（那版被撤下）就收起并忘掉
+        let nextDay = start.addingTimeInterval(AppUpdate.checkInterval)
+        let (second, _, state) = restart(defaults, current: "0.4.12", at: nextDay, pending: pending)
+        XCTAssertEqual(state.update.offer?.version, "0.4.13")
+        let rechecked = await waitFor { await pending.calls == 2 }
+        XCTAssertTrue(rechecked)
+        await pending.finish(.checked(.upToDate))
+        let cleared = await waitFor { state.update == .none }
+        XCTAssertTrue(cleared)
+        second.stop()
+        let (third, _, thirdState) = restart(defaults, current: "0.4.12", at: nextDay.addingTimeInterval(60), pending: pending)
+        XCTAssertEqual(thirdState.update, .none)
+        third.stop()
+        await pending.finishAll()
     }
 
     func testTurningChecksOffWhileConfirmingStillFinishesTheUpdate() async {

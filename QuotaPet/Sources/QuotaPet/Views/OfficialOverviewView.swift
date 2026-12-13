@@ -1231,8 +1231,6 @@ struct UpdateBar: View {
             } else {
                 CapsuleButton(title: tr("发布页", "Releases"), systemImage: "arrow.up.forward.square", prominent: false, action: action)
             }
-        case .available(let offer) where offer.download == nil:
-            CapsuleButton(title: tr("去下载", "Download"), systemImage: "arrow.up.forward.square", action: action)
         case .available:
             CapsuleButton(title: tr("更新", "Update"), systemImage: "arrow.down.circle", action: action)
         case .failed:
@@ -1290,7 +1288,8 @@ struct UpdateBar: View {
                       "The last check didn't succeed. Check again after \(clock), or see the release page")
         case .failed(_, let reason): return tr("\(reason)。可以去发布页手动下载。", "\(reason). You can download it from the release page.")
         case .available(let offer) where offer.download == nil:
-            return tr("这一版要去发布页手动下载", "This version needs a manual download from the release page")
+            return tr("点「更新」重新获取安装包；拿不到就打开发布页",
+                      "Click Update to fetch the installer again; if that fails, the release page opens")
         case .available: return tr("点「更新」自动下载，校验后替换并重新打开", "Click Update to download, verify, replace and reopen")
         }
     }

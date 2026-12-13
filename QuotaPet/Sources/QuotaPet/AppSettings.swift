@@ -123,6 +123,11 @@ final class AppSettings: ObservableObject {
         get { defaults.object(forKey: Keys.updateRateLimitedUntil) as? Date }
         set { defaults.set(newValue, forKey: Keys.updateRateLimitedUntil) }
     }
+    /// 已经查到、还没装的新版本号（只有版本号）；重启后更新按钮还在，装好或 GitHub 说已是最新就清掉
+    var updateKnownVersion: String? {
+        get { defaults.string(forKey: Keys.updateKnownVersion) }
+        set { defaults.set(newValue, forKey: Keys.updateKnownVersion) }
+    }
     @Published var animatePet: Bool {
         didSet { defaults.set(animatePet, forKey: Keys.animatePet) }
     }
@@ -362,6 +367,7 @@ final class AppSettings: ObservableObject {
         static let updateRateLimitedUntil = "updateRateLimitedUntil"
         static let updateRetryAt = "updateRetryAt"
         static let updateTransientFailures = "updateTransientFailures"
+        static let updateKnownVersion = "updateKnownVersion"
         static let followStarts = "followStarts"
         static let ownClaudeQuery = "lastOwnClaudeQuery"
         static let codexRejected = "codexRejectedRecords"

@@ -75,7 +75,8 @@ final class AppUpdater {
         self.machine = AppUpdateMachine(lastAttempt: settings.updateLastAttempt,
                                         rateLimitedUntil: settings.updateRateLimitedUntil,
                                         retryAt: settings.updateRetryAt,
-                                        transientFailures: settings.updateTransientFailures)
+                                        transientFailures: settings.updateTransientFailures,
+                                        known: AppUpdate.rememberedOffer(version: settings.updateKnownVersion, current: currentVersion()))
     }
 
     func stop() {
@@ -89,7 +90,7 @@ final class AppUpdater {
         cancelPendingCheck()
     }
 
-    /// 面板/菜单里的主动作：有新版时自动安装（无安装包或上次安装失败则打开发布页）；限流或重查失败时打开发布页
+    /// 面板/菜单里的主动作：有新版时先重查再自动安装（仍拿不到安装包信息、或上次安装失败则打开发布页）；限流或重查失败时打开发布页
     func performPrimaryAction() {
         switch state.update {
         case .none, .checking, .preparing, .downloading, .installing:
@@ -241,6 +242,9 @@ final class AppUpdater {
         if settings.updateTransientFailures != machine.transientFailures {
             settings.updateTransientFailures = machine.transientFailures
         }
+        if settings.updateKnownVersion != machine.known?.version {
+            settings.updateKnownVersion = machine.known?.version
+        }
         set(machine.status)
     }
 
@@ -340,14 +344,15 @@ final class AppUpdater {
     // MARK: - 安装
 
     /// 点了「更新」：先向 GitHub 重查一次最新版（面板上的那版可能是早先查到的，之后又发了新的），
-    /// 装重查到的最新版；重查没拿到结果时按面板上那版装。没有安装包信息或不能原地替换时打开最新版发布页
+    /// 装重查到的最新版；重查没拿到结果时按面板上那版装。重查后仍没有安装包信息，或不能原地替换时，打开最新版发布页
     func install() {
         guard let shown = state.update.offer, !state.update.busy else { return }
         if case .failed = state.update {
             openReleasePage()
             return
         }
-        guard shown.download != nil, let target = installTarget() else {
+        // 没有安装包信息（早先取它时被限流、没答复，或重启后只记得版本号）也先重查：现在可能拿得到了
+        guard let target = installTarget() else {
             openReleasePage()
             return
         }
