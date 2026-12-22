@@ -5,6 +5,7 @@ name: CI
 
 on:
   push:
+    branches: ['**']  # 发版打的标签不再跑一遍：同一个提交在 main 上已经跑过
   pull_request:
   workflow_dispatch:
 
@@ -56,7 +57,12 @@ jobs:
             n=$(printf '%s' "$l" | sed -nE 's/^✗ 第 ([0-9]+) 行：.*/\1/p')
             if [ -n "$n" ]; then echo "::error file=QuotaPet/Sources/QuotaPetChecks/main.swift,line=$n::$l"; else echo "::error::$l"; fi
           done
-          grep -qE '^✗ ' "$RUNNER_TEMP/check.log" ||
+          # 运行测试（XCTest）失败：标到具体的测试文件和行
+          { grep -E '^/.+\.swift:[0-9]+: error: ' "$RUNNER_TEMP/check.log" || true; } | sort -u | head -30 | while IFS= read -r l; do
+            file=${l%%:*}; rest=${l#*:}; line=${rest%%:*}; msg=${l#*: error: }
+            echo "::error file=${file#$GITHUB_WORKSPACE/},line=$line::$msg"
+          done
+          grep -qE '^✗ |^/.+\.swift:[0-9]+: error: ' "$RUNNER_TEMP/check.log" ||
             echo "::error title=自检失败::$(tail -25 "$RUNNER_TEMP/check.log" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
           exit 1
 
