@@ -126,7 +126,7 @@ struct OfficialSettingsView: View {
         .overlayPreferenceValue(InfoTip.Key.self) { tip in
             GeometryReader { page in
                 if let tip {
-                    BesideIcon(icon: page[tip.icon]) { InfoBubble(text: tip.text) }
+                    BesideIcon(icon: page[tip.icon], visible: page.bounds(of: .scrollView)) { InfoBubble(text: tip.text) }
                         .accessibilityHidden(true)  // 读屏直接念 ⓘ 上的同一段
                 }
             }
@@ -492,15 +492,18 @@ private struct InfoBubble: View {
 /// 把说明放在图标下面，放不下就放上面；左右不超出面板
 private struct BesideIcon: Layout {
     var icon: CGRect
+    /// 设置页比面板高、要滚动时，眼下看得见的那一段；没有滚动容器时是 nil，按整页算
+    var visible: CGRect?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let page = CGRect(origin: .zero, size: bounds.size), shown = visible.map(page.intersection) ?? page
         let margin = 12.0, width = ProposedViewSize(width: min(280, bounds.width - margin * 2), height: nil)
         for view in subviews {
             let size = view.sizeThatFits(width)
             let x = max(margin, min(icon.midX - size.width / 2, bounds.width - margin - size.width))
-            let y = icon.maxY + size.height + margin <= bounds.height ? icon.maxY + 2 : max(margin, icon.minY - 2 - size.height)
+            let y = icon.maxY + size.height + margin <= shown.maxY ? icon.maxY + 2 : max(shown.minY + margin, icon.minY - 2 - size.height)
             view.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), proposal: width)
         }
     }

@@ -105,4 +105,35 @@ final class InfoMarkTests: XCTestCase {
             XCTAssertTrue(changed(plain, try picture()).isNull, "第 \(index) 个 ⓘ 移开后没有收起")
         }
     }
+
+    /// 设置页比面板高、要滚动时：靠近可见部分底边的 ⓘ，说明也要整段看得见，不能画到底边以下
+    func testExplanationStaysInsideVisiblePartWhenPageScrolls() async throws {
+        let page = host.rootView
+        let tall = host.bounds.height
+        let spots = marks().map { host.convert($0, from: nil) }  // 从左上角算
+        /// 面板压到这么高时，停在第 index 个 ⓘ 上冒出来的说明
+        func bubble(_ index: Int, height: Double) async throws -> CGRect {
+            window.setContentSize(NSSize(width: 340, height: height))
+            host = NSHostingView(rootView: AnyView(ScrollView { page }.frame(width: 340, height: height)))
+            window.contentView = host
+            await wait(0.3)
+            let away = host.convert(NSPoint(x: 170, y: 20), to: nil)
+            try move(to: away, entering: true)
+            await wait(0.2)
+            let plain = try picture()
+            let mark = host.convert(NSPoint(x: spots[index].x, y: spots[index].y), to: nil)
+            try move(to: mark)
+            await wait(0.4)
+            return changed(plain, try picture())
+        }
+        for index in [2, 4] {
+            let height = spots[index].y + 16  // ⓘ 刚好露在最下面，下面还有没滚出来的内容
+            XCTAssertLessThan(height, tall - 40)
+            let area = try await bubble(index, height: height)
+            XCTAssertGreaterThan(area.width, 100, "第 \(index) 个 ⓘ 停上去没有出来说明")
+            XCTAssertGreaterThan(area.height, 25, "第 \(index) 个说明只露出一点")
+            XCTAssertLessThan(area.minY, spots[index].y - 25, "下面放不下，应该放到 ⓘ 上面")
+            XCTAssertLessThan(area.maxY, height - 1, "第 \(index) 个说明被面板底边切掉")
+        }
+    }
 }
