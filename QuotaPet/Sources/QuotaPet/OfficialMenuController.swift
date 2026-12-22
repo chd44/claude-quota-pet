@@ -786,7 +786,7 @@ final class OfficialMenuController: NSObject, NSMenuDelegate, NSPopoverDelegate,
                 detail = "QuotaPet · " + entry.serviceName + " · " + tr("额度未知", "Quota unknown")
             }
         }
-        button.toolTip = detail
+        // 不设 toolTip：系统的悬停提示偶尔收不掉，会一直留在屏幕上。完整读数点开面板看，旁白照样读得到
         button.setAccessibilityLabel("QuotaPet")
         button.setAccessibilityValue(detail)
     }
