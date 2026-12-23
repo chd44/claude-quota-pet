@@ -4,9 +4,7 @@
 
 <img src="docs/images/hero-en.webp" width="800" alt="Demo: as quota goes from 12% to 100%, the cat-eared pet turns from cheerful to nervous, sweating and crying, falls asleep when it runs out, and perks up after the reset">
 
-**When your quota runs low, she panics more than you do.**
-
-QuotaPet is a tiny pet in your macOS menu bar. One look at her face tells you how much Claude, Codex and Antigravity (agy) quota you have left.
+QuotaPet sits in your macOS menu bar and shows how much Claude, Codex and Antigravity (agy) quota you have left. She's happy when there's plenty, cries when it's almost gone, and sleeps until it resets.
 
 **[⬇ Download the latest release](https://github.com/chd44/claude-quota-pet/releases/latest)** · macOS 14 or later · Free and open source (MIT) · Never reads credentials or stores your conversations
 

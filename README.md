@@ -4,9 +4,7 @@
 
 <img src="docs/images/hero.webp" width="800" alt="演示：额度从 12% 用到 100%，猫耳少女从开心、紧张、冒汗到哭出来，用完后睡着，额度重置后又精神起来">
 
-**额度快见底时，她比你还慌。**
-
-QuotaPet 是住在 macOS 菜单栏里的额度小宠物：Claude、Codex、Antigravity (agy) 还剩多少额度，看一眼她的表情就知道。
+QuotaPet 待在 macOS 菜单栏上，告诉你 Claude、Codex、Antigravity (agy) 还剩多少额度。额度多她就开心，快用完了会哭，用完就睡到重置。
 
 **[⬇ 下载最新版](https://github.com/chd44/claude-quota-pet/releases/latest)** · macOS 14 及以上 · 免费开源（MIT） · 不读登录凭据，不保存对话内容
 
