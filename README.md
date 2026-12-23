@@ -2,24 +2,29 @@
 
 [English](README.en.md)
 
-**住在 macOS 菜单栏里的额度小宠物：Claude、Codex、Antigravity (agy) 还剩多少额度，看一眼就知道。用得越多，它越慌。**
+<img src="docs/images/hero.webp" width="800" alt="演示：额度从 12% 用到 100%，猫耳少女从开心、紧张、冒汗到哭出来，用完后睡着，额度重置后又精神起来">
+
+**额度快见底时，她比你还慌。**
+
+QuotaPet 是住在 macOS 菜单栏里的额度小宠物：Claude、Codex、Antigravity (agy) 还剩多少额度，看一眼她的表情就知道。
+
+**[⬇ 下载最新版](https://github.com/chd44/claude-quota-pet/releases/latest)** · macOS 14 及以上 · 免费开源（MIT） · 不读登录凭据，不保存对话内容
+
+点一下她，看每家还剩多少、什么时候重置：
 
 <table>
   <tr>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/official-claude-dark.png"><img src="docs/images/official-claude.png" width="260" alt="Claude 页：五小时会话和每周额度"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/official-codex-dark.png"><img src="docs/images/official-codex.png" width="260" alt="Codex 页"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/official-agy-dark.png"><img src="docs/images/official-agy.png" width="260" alt="agy 页：每个模型组的五小时和每周窗口"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-claude-dark.png"><img src="docs/images/readme-claude.png" width="300" alt="Claude 页：五小时会话和每周额度"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-codex-dark.png"><img src="docs/images/readme-codex.png" width="300" alt="Codex 页：五小时和每周额度"></picture></td>
   </tr>
 </table>
 
-<sub>截图使用合成演示数据。</sub>
-
-**[⬇ 下载最新版](https://github.com/chd44/claude-quota-pet/releases/latest)** · macOS 14 及以上 · 免费开源（MIT）
+<sub>动图和截图都用合成演示数据。图里是「猫耳」和「极客」，不是默认形象：装好后点面板右上角的齿轮就能换成她们。</sub>
 
 ## 它能做什么
 
 - **三家放在一起看**：Claude、Codex、agy 的五小时窗口和每周额度，菜单栏直接显示百分比，点开看重置时间和用量节奏。
-- **宠物跟着额度变表情**：额度宽裕时元气满满，快见底时开始冒汗、发慌，额度恢复后又满血复活。共 11 款二次元形象，可在设置里换，鼠标停在头像上能看到她的全部 12 种状态；也可以点「＋」用自己的图片当宠物。
+- **宠物跟着额度变表情**：额度宽裕时元气满满，快见底时开始冒汗、发慌，额度恢复后又精神起来。共 11 款二次元形象，可在设置里换，鼠标停在头像上能看到她的全部 12 种状态；也可以点「＋」用自己的图片当宠物。
 - **自动跟随你正在用的那家**：在 Claude Code 里提问，它就切到 Claude；开始一轮 Codex，就切到 Codex（可在设置里关掉）。
 - **只看官方读数**：Claude 和 agy 通过官方 CLI 的 `/usage` 命令读取，Codex 取本机会话日志里服务器返回的额度字段。不估算，也不猜你的套餐。
 - **Codex 重置卡还剩几张、何时到期**：有卡时在 Codex 额度下面显示一行，48 小时内到期会标橙，点开逐张列出。只查看，要用请去官方页（可在设置里关掉）。

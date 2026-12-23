@@ -2,24 +2,29 @@
 
 [中文](README.md)
 
-**A tiny pet in your macOS menu bar that shows how much Claude, Codex and Antigravity (agy) quota you have left. The more you use, the more it panics.**
+<img src="docs/images/hero-en.webp" width="800" alt="Demo: as quota goes from 12% to 100%, the cat-eared pet turns from cheerful to nervous, sweating and crying, falls asleep when it runs out, and perks up after the reset">
+
+**When your quota runs low, she panics more than you do.**
+
+QuotaPet is a tiny pet in your macOS menu bar. One look at her face tells you how much Claude, Codex and Antigravity (agy) quota you have left.
+
+**[⬇ Download the latest release](https://github.com/chd44/claude-quota-pet/releases/latest)** · macOS 14 or later · Free and open source (MIT) · Never reads credentials or stores your conversations
+
+Click her to see what's left for each service and when it resets:
 
 <table>
   <tr>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/official-claude-en-dark.png"><img src="docs/images/official-claude-en.png" width="260" alt="Claude page: 5-hour session and weekly quota"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/official-codex-en-dark.png"><img src="docs/images/official-codex-en.png" width="260" alt="Codex page"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/official-agy-en-dark.png"><img src="docs/images/official-agy-en.png" width="260" alt="agy page: 5-hour and weekly windows for each model group"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-claude-en-dark.png"><img src="docs/images/readme-claude-en.png" width="300" alt="Claude page: 5-hour session and weekly quota"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-codex-en-dark.png"><img src="docs/images/readme-codex-en.png" width="300" alt="Codex page: 5-hour and weekly quota"></picture></td>
   </tr>
 </table>
 
-<sub>Screenshots use synthetic demo data.</sub>
-
-**[⬇ Download the latest release](https://github.com/chd44/claude-quota-pet/releases/latest)** · macOS 14 or later · Free and open source (MIT)
+<sub>The animation and screenshots use synthetic demo data. They show Cat ears and Geek, which aren't the default pets: click the gear at the top right of the panel to switch to them.</sub>
 
 ## What it does
 
 - **All three in one place**: 5-hour and weekly quotas for Claude, Codex and agy, with the percentage right in the menu bar. Click for reset times and your pace.
-- **A pet that reacts to your quota**: cheerful when you have plenty, sweating and nervous as you run low, back to full energy after a reset. 11 anime-style pets to choose from in Settings — hover over one to see all 12 of its states — or click **+** to use your own picture.
+- **A pet that reacts to your quota**: cheerful when you have plenty, sweating and nervous as you run low, perking up again after a reset. 11 anime-style pets to choose from in Settings — hover over one to see all 12 of its states — or click **+** to use your own picture.
 - **Follows what you're using**: send a prompt in Claude Code and it switches to Claude; start a Codex turn and it switches to Codex (can be turned off in Settings).
 - **Official numbers only**: Claude and agy are read through each official CLI's `/usage` command; Codex uses the quota fields its server writes into local session logs. No estimates, no guessing your plan.
 - **How many Codex resets you have left, and when they expire**: if you have any, a line appears under your Codex quota. It turns orange within 48 hours of an expiry, and you can click it to list them one by one. View only: to use one, go to the official page (can be turned off in Settings).
