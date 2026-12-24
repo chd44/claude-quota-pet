@@ -113,4 +113,6 @@ make relay-previews  # 合成数据接力预览
 
 欢迎[反馈问题](https://github.com/chd44/claude-quota-pet/issues/new?template=feedback.yml)或提交 PR。请说明触发条件，使用合成测试数据，不提交真实日志、凭据或账户截图；修改后运行相关自检。项目与 Anthropic、OpenAI、Google 均无隶属关系。
 
+友链：[LINUX DO](https://linux.do/)
+
 [MIT License](LICENSE)
