@@ -196,6 +196,37 @@ func checkClaudeCLIUsage() {
           "只在固定位置找 CLI")
     check(ClaudeCLILocator.sessionFolderName(for: URL(fileURLWithPath: "/Users/someone/Library/Application Support/QuotaPet/ClaudeQuotaCheck"))
           == "-Users-someone-Library-Application-Support-QuotaPet-ClaudeQuotaCheck", "专用检查目录的会话文件夹名和 CLI 一致")
+
+    checkClaudeCLIEnvironment()
+}
+
+/// 启动官方 Claude CLI 时给它的环境变量：系统里设的代理要带上，别的东西不带。
+/// 用合成的系统设置，不读这台电脑真实的代理。
+private func checkClaudeCLIEnvironment() {
+    let base = ["HOME": "/h", "PATH": "/usr/bin", "USER": "u"]
+    func proxy(_ settings: [String: Any], inherited: [String: String] = [:]) -> [String: String] {
+        ClaudeCLIEnvironment.make(inherited: base.merging(inherited) { $1 }, systemProxy: settings)
+            .filter { $0.key.lowercased().hasSuffix("_proxy") }
+    }
+    let on: [String: Any] = ["HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7890]
+
+    check(ClaudeCLIEnvironment.make(inherited: base.merging(["ANTHROPIC_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "t", "FOO": "x"]) { $1 }, systemProxy: [:])
+          == base.merging(["TERM": "xterm-256color"]) { $1 }, "没设代理时和以前一样，只传白名单变量，密钥不传")
+    check(proxy(on) == ["HTTPS_PROXY": "http://127.0.0.1:7890"], "系统开了 HTTPS 代理就传给 CLI")
+    check(proxy(on.merging(["HTTPSEnable": 0]) { $1 }).isEmpty, "系统里填了地址但没打开，不传")
+    check(proxy(["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890]).isEmpty, "只开了网页（HTTP）代理：macOS 访问 https 本来就不走，不传")
+    check(proxy(["SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7891]).isEmpty, "只有 SOCKS：Claude CLI 不支持，不传")
+    check(proxy(on.merging(["SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7891]) { $1 }) == ["HTTPS_PROXY": "http://127.0.0.1:7890"],
+          "HTTPS 和 SOCKS 都开时用 HTTPS 那个")
+    check(proxy(on.merging(["ExceptionsList": ["*.local", "*.anthropic.com"]]) { $1 }).isEmpty, "用户在系统里排除了 anthropic.com，就不走代理")
+    check(proxy(on.merging(["ExceptionsList": ["*.local", "192.168.0.0/16", "localhost"]]) { $1 }) == ["HTTPS_PROXY": "http://127.0.0.1:7890"], "排除的是别的网站，不影响")
+    check(proxy(["HTTPSEnable": 1, "HTTPSProxy": "::1", "HTTPSPort": 7890]) == ["HTTPS_PROXY": "http://[::1]:7890"], "IPv6 地址要加方括号")
+    check(proxy(["HTTPSEnable": 1, "HTTPSProxy": "bad host/x", "HTTPSPort": 7890]).isEmpty, "地址不像主机名就不传（CLI 遇到坏地址会拒绝启动）")
+    check(proxy(["HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 0]).isEmpty, "端口不对不传")
+    check(proxy(on, inherited: ["https_proxy": "http://10.0.0.1:8080", "NO_PROXY": "a.com"]) == ["https_proxy": "http://10.0.0.1:8080", "NO_PROXY": "a.com"],
+          "从终端启动、已经设了代理的，以终端的为准")
+    check(proxy(on, inherited: ["HTTPS_PROXY": ""]) == ["HTTPS_PROXY": "http://127.0.0.1:7890"], "终端里的代理是空的，等于没设")
+    check(proxy([:], inherited: ["ALL_PROXY": "socks5://127.0.0.1:7891"]).isEmpty, "ALL_PROXY 不传：Claude CLI 的说明里没有它")
 }
 
 /// 手动刷新、Codex 过期、读数缓存

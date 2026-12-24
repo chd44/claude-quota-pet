@@ -63,11 +63,8 @@ struct ClaudeQuotaProbe: Sendable {
         let sessionID = UUID()
         defer { ClaudeSessionCleanup.remove(sessionID: sessionID, workingDirectory: directory, home: fm.homeDirectoryForCurrentUser) }
 
-        // 只给普通的系统环境变量；不碰 CLI 的登录存储
-        let inherited = ProcessInfo.processInfo.environment
-        var environment: [String: String] = [:]
-        for key in ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL"] { environment[key] = inherited[key] }
-        environment["TERM"] = "xterm-256color"
+        // 只给普通的系统环境变量和代理地址；不碰 CLI 的登录存储
+        let environment = ClaudeCLIEnvironment.current()
         let process: PTYProcess
         do {
             process = try PTYProcess(
