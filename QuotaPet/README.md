@@ -105,6 +105,8 @@ make relay-previews
 
 `make app` 生成 `build/QuotaPet.app`，不等于安装或启动。`make install` 是显式安装流程，会替换目标位置的旧 App 并打开新版；先查看 Makefile，不能把它当成无副作用的编译命令。`make release` 生成通用 zip，并要求干净工作树与隐私检查；未获请求不要发布。
 
+推到 main 后，`.github/workflows/release-draft.yml` 会把上一版以来改到 App 本体的提交整理成一份 Release 草稿（版本号读 `Resources/Info.plist`，升级、安装、联网说明照抄上一版正式说明）。发版时在网页上打开草稿：润色中文、补英文、删掉折叠段，拖进 `make release` 生成的 zip 再发布。手动改过的草稿不会再被覆盖。
+
 修改启动逻辑时覆盖桌面关闭、手动保活、CLI 并发激活、待批准登录项与助手失败。shell 集成测试必须用临时假 CLI / 假助手，不启动用户的真实程序。UI 预览须使用合成数据，并检查实际产物。
 
 ## 历史与贡献
