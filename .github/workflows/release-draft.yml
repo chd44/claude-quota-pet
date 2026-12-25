@@ -1,0 +1,32 @@
+# 每次推到 main：把上一个正式版以来的提交整理成一份发版草稿（GitHub Release 的 draft）。
+# 草稿只有仓库主人看得到；App 的检查更新只看 releases/latest，草稿不会被当成新版。
+# 发版时照旧改版本号、提交、make release，然后打开这份草稿：润色说明、补英文、拖进 zip、点发布。
+# 草稿被手动改过以后，这里就不再覆盖它（见 release-draft.py）。
+name: 发版草稿
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-draft
+  cancel-in-progress: false
+
+permissions:
+  contents: write  # 建草稿、改草稿要用；不推代码、不打标签
+
+jobs:
+  draft:
+    name: 更新发版草稿
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # 要往回数到上一个版本标签
+
+      - name: 写草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release-draft.py
