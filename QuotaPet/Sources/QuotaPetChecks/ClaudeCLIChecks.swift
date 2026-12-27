@@ -89,6 +89,60 @@ func checkClaudeCLIUsage() {
         check(parts.month == 11 && parts.day == 22 && parts.hour == 10, "带日期的重置时间按面板时区换算")
     } else { check(false, "每周窗口有重置时间") }
 
+    // MARK: 面板是分段画出来的：没画完时不能把半截当成完整读数
+    do {
+        // 第一段刚到：只画出五小时，下面还是没擦掉的斜杠菜单
+        let half = ClaudeUsageParser.parse(panel("""
+           Current session
+           ██████████          ┃         20% used
+           Resets 4:20am (Australia/Sydney)
+        ❯ /usage                      Show session cost, plan usage, and activity stats
+        /rate-limit-options         Manage usage limits and upgrade options
+        """), now: now)
+        func full(_ session: Int) -> ClaudeUsageReading {
+            ClaudeUsageParser.parse(panel("""
+               Current session
+               ██████████          ┃         \(session)% used
+               Resets 4:20am (Australia/Sydney) · 2h of 5h
+
+               Current week (all models)
+               ███       ┃                   5% used
+               Resets Nov 22 at 10am (Australia/Sydney) · day 3 of 7
+            """), now: now)
+        }
+        check(half.status == .available && half.windows.map(\.kind) == [.session], "半截画面单看就是「只有五小时」")
+
+        var painting = ClaudeUsageSettler()
+        check(painting.offer(half, at: 100.5) == nil, "面板只画了一半：第一次读到不采用")
+        check(painting.offer(full(20), at: 101.5) == nil, "又多出每周额度：说明刚才没画完，重新等稳")
+        check(painting.offer(full(20), at: 101.6) == nil, "隔 0.1 秒再读同一画面不算稳定")
+        let settled = painting.offer(full(21), at: 102.6)
+        check(settled?.windows.map(\.kind) == [.session, .week] && settled?.windows.map(\.usedPercent) == [21, 5],
+              "种类稳定后采用，数字用最新一次的")
+
+        // 安静后每 0.1 秒读一次：等待时间从第一次出现算起，不会被后面的读取一再推迟
+        var quiet = ClaudeUsageSettler()
+        let polls = (0...12).map { quiet.offer(full(20), at: 200 + Double($0) * 0.1) != nil }
+        check(polls.prefix(8).allSatisfy { !$0 } && polls.suffix(4).allSatisfy { $0 }, "连续读同一画面，稳定约 0.8 秒后采用")
+
+        // 等稳期间 CLI 退出或查询到点：读到过的种类照样采用，没见过的不采用
+        var ending = ClaudeUsageSettler()
+        check(ending.last(full(20)) == nil && ending.offer(full(20), at: 250) == nil && ending.last(full(21)) == full(21)
+              && ending.last(half) == nil, "不会再有新画面时采用已经读到过的额度")
+
+        // 有的账户本来就只有一种额度：等稳后照样采用，不要求两种都有
+        let weekOnly = ClaudeUsageParser.parse(lines: ["Current week (all models)", "5% used"], now: now)
+        for (only, name) in [(half, "五小时"), (weekOnly, "每周")] {
+            var single = ClaudeUsageSettler()
+            check(single.offer(only, at: 300) == nil && single.offer(only, at: 301) == only, "只有\(name)额度的账户等稳后照常读出")
+        }
+
+        // 认不出的版式照旧马上报未知，不空等到超时
+        var odd = ClaudeUsageSettler()
+        let unknown = ClaudeUsageParser.parse(lines: ["New limit", "5% used"], now: now)
+        check(odd.offer(unknown, at: 400)?.status == .unknown, "认不出的面板不用等稳")
+    }
+
     // 重置时间的各种写法和边界
     let dec30 = Date(timeIntervalSince1970: 1_798_588_800)  // 2026-12-30 UTC
     let jan = ClaudeUsageParser.parse(lines: ["Current week (all models)", "41% used", "Resets Jan 2 at 9:59am (Australia/Sydney)"], now: dec30)
