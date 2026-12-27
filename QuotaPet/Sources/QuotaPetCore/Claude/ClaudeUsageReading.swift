@@ -98,6 +98,36 @@ public enum ClaudeCLIScreen: Equatable, Sendable {
     }
 }
 
+/// 面板是分段画出来的：先画出五小时，每周那块可能晚一点才到。读到的额度种类稳定一小会儿才采用，
+/// 免得把半截画面当成完整读数（只剩五小时）。不要求两种都有：有的账户本来就只有其中一种。
+public struct ClaudeUsageSettler: Sendable {
+    /// 同一组种类至少要维持这么久。比探测里忙时每秒一次的试读短，第二次试读就能采用
+    static let settleFor: TimeInterval = 0.8
+
+    private var kinds: [ClaudeUsageReading.Kind] = []
+    private var since: TimeInterval = 0
+
+    public init() {}
+
+    /// 交一次读数和读到的时刻（单调时钟），稳定了就返回这次（最新）的读数，还没稳定返回 nil。
+    /// 从这组种类第一次出现算起，中途重复读到不重新计时。没读出额度的结果不等，直接返回。
+    public mutating func offer(_ reading: ClaudeUsageReading, at time: TimeInterval) -> ClaudeUsageReading? {
+        guard reading.status == .available else { return reading }
+        let current = reading.windows.map(\.kind)
+        guard current == kinds else {
+            kinds = current
+            since = time
+            return nil
+        }
+        return time - since >= Self.settleFor ? reading : nil
+    }
+
+    /// 不会再有新画面了（CLI 退出、查询到点）：种类和之前读到的一样就采用，不再等满时间
+    public func last(_ reading: ClaudeUsageReading) -> ClaudeUsageReading? {
+        reading.status == .available && reading.windows.map(\.kind) == kinds ? reading : nil
+    }
+}
+
 public enum ClaudeUsageParser {
     /// 从还原好的屏幕里读额度窗口
     public static func parse(_ terminal: VirtualTerminal, now: Date) -> ClaudeUsageReading {

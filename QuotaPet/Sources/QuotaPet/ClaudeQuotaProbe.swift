@@ -5,7 +5,9 @@ import QuotaPetCore
 /// 只运行官方 Claude Code CLI 的交互式 /usage：安全模式（不加载 CLAUDE.md、插件、钩子、MCP），不给任何工具，
 /// 不发模型请求、不读凭据、不保存终端输出。只在认得的画面上按键；认不得就放弃，判为未知。
 struct ClaudeQuotaProbe: Sendable {
-    static let rows: UInt16 = 60
+    /// 要装得下整个面板：额度在最上面，下方的技能、子代理、插件、MCP 列表各有最多 8 行，
+    /// 屏幕不够高时额度行会被挤出去
+    static let rows: UInt16 = 120
     static let columns: UInt16 = 160
 
     func read() async -> ClaudeUsageReading {
@@ -87,7 +89,7 @@ struct ClaudeQuotaProbe: Sendable {
         return result
     }
 
-    private static func runLoop(process: PTYProcess) async -> ClaudeUsageReading {
+    static func runLoop(process: PTYProcess) async -> ClaudeUsageReading {
         var nowUptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
         var screen = VirtualTerminal(rows: Int(rows), columns: Int(columns))
         var received = 0
@@ -97,6 +99,12 @@ struct ClaudeQuotaProbe: Sendable {
         var answered: Set<String> = []
         var downPresses = 0
         var sentAt: TimeInterval?
+        var settler = ClaudeUsageSettler()
+        // 还在等稳时 CLI 退出或查询到点：屏幕上已经读到过的额度照样采用
+        func lastReading() -> ClaudeUsageReading? {
+            guard sentAt != nil, ClaudeCLIScreen.finalScreen(screen) == .usageReady else { return nil }
+            return settler.last(ClaudeUsageParser.parse(screen, now: Date()))
+        }
         while nowUptime - started < 45 {
             if Task.isCancelled { return .init(status: .unknown, message: tr("查询已取消", "Query cancelled")) }
             var chunk = [UInt8](repeating: 0, count: 32768)
@@ -109,6 +117,7 @@ struct ClaudeQuotaProbe: Sendable {
                     return .init(status: .signInRequired, checkedAt: Date(),
                                  message: tr("Claude Code 命令行还没登录：在终端运行一次 claude 并登录，之后会自动读取额度。", "The Claude Code command line isn't signed in: run claude once in Terminal and sign in, then usage is read automatically."))
                 }
+                if let reading = lastReading() { return reading }
                 if ClaudeCLIScreen.rejectsSessionID(screen) {
                     return .init(status: .unknown, message: tr("官方 Claude Code CLI 版本过旧，不支持 --session-id，请更新后再查",
                                                                "The official Claude Code CLI is too old for --session-id; update it and try again"))
@@ -123,13 +132,14 @@ struct ClaudeQuotaProbe: Sendable {
                     return .init(status: .unknown, message: tr("官方终端输出超出安全上限", "Official terminal output exceeded the safety limit"))
                 }
             }
-            // 画面安静下来再判断，免得在半帧上按键；若持续有微小刷新且面板已完整显示，每秒仍尝试解析一次
+            // 画面安静下来再判断，免得在半帧上按键；若持续有微小刷新，每秒仍尝试解析一次。
+            // 这时面板可能只画了一半，读到的额度种类稳定后才采用（见 ClaudeUsageSettler）
             if nowUptime - lastByte <= 0.8 {
                 if sentAt != nil, nowUptime - lastParse > 1.0 {
                     lastParse = nowUptime
                     if ClaudeCLIScreen.finalScreen(screen) == .usageReady {
                         let reading = ClaudeUsageParser.parse(screen, now: Date())
-                        if reading.status == .available { return reading }
+                        if reading.status == .available, let settled = settler.offer(reading, at: nowUptime) { return settled }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -183,13 +193,13 @@ struct ClaudeQuotaProbe: Sendable {
                 break  // 面板还在刷新：等最终的数字
             case .usageReady:
                 guard sentAt != nil else { break }
-                let reading = ClaudeUsageParser.parse(screen, now: Date())
-                return reading
+                if let settled = settler.offer(ClaudeUsageParser.parse(screen, now: Date()), at: nowUptime) { return settled }
             case .unknown:
                 break
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        if let reading = lastReading() { return reading }
         return .init(status: .unknown, message: tr("官方额度查询超时或面板格式未识别", "The official quota query timed out or the panel wasn’t recognised"))
     }
 
