@@ -50,8 +50,8 @@ final class PanelDemo: ObservableObject {
             DispatchQueue.main.async { withAnimation(.easeOut(duration: 0.32)) { self?.panelHeight = height } }
         }
         state.reading = OfficialPreviews.sampleReading(now: start)
-        let week = start.addingTimeInterval(7 * 86400 + 8 * 3600)
-        state.codexResets = CodexResetState(cached: CodexResetCredits(availableCount: 2, expirations: [week, week.addingTimeInterval(5 * 86400)],
+        let week = start.addingTimeInterval(633_600)
+        state.codexResets = CodexResetState(cached: CodexResetCredits(availableCount: 2, expirations: [week, week.addingTimeInterval(432_000)],
                                                                       checkedAt: start.addingTimeInterval(-60)), now: start)
         apply(Self.calm)
     }
@@ -64,14 +64,19 @@ final class PanelDemo: ObservableObject {
                 .init(kind: .week, usedPercent: 13, resetsAt: week),
             ], checkedAt: now.addingTimeInterval(-ago))
         }
-        return reading(step.used, ago: 5).snapshot(now: now, history: step.halfHourAgo.map { [reading($0, ago: 30 * 60)] } ?? [])
+        var history: [ClaudeUsageReading] = []
+        if let before = step.halfHourAgo { history.append(reading(before, ago: 1800)) }
+        return reading(step.used, ago: 5).snapshot(now: now, history: history)
     }
 
     private func apply(_ step: Step) {
         let now = Date()
-        let reset = start.addingTimeInterval(step == Self.afterReset ? 5 * 3600 : 2 * 3600 + 40 * 60)
+        // 用完前那个窗口还剩 2 小时 40 分，重置后是新的 5 小时；每周的 5 天 19 小时后重置
+        let untilReset: TimeInterval = step == Self.afterReset ? 18000 : 9600
+        let reset = start.addingTimeInterval(untilReset)
+        let week = start.addingTimeInterval(500_400)
         let codex = OfficialPreviews.sampleUsage(now: now).filter { $0.provider == .codex }
-        state.usage = codex + [Self.claude(step, reset: reset, week: start.addingTimeInterval(5 * 86400 + 19 * 3600), now: now)]
+        state.usage = codex + [Self.claude(step, reset: reset, week: week, now: now)]
         updateMenuBar()
     }
 
@@ -95,7 +100,8 @@ final class PanelDemo: ObservableObject {
             let made = MenuBarText.make(snapshot, mode: .session, now: now)
             (text, level) = (made.text, made.level)
         }
-        let color: NSColor? = level >= 100 || level < 75 ? nil : level >= 90 ? .systemRed : .systemOrange
+        var color: NSColor?
+        if (75..<100).contains(level) { color = level >= 90 ? .systemRed : .systemOrange }
         menuImage = MenuBarLayout.image(pet: Self.artwork(choice.file(mood: mood, panel: false), points: 22),
                                         text: text, color: color, width: MenuBarLayout.width(mode: .session))
     }
@@ -164,7 +170,8 @@ final class PanelDemo: ObservableObject {
 
     /// 切换条上第几格的中心
     static func tab(_ index: Int) -> CGPoint {
-        CGPoint(x: panelOrigin.x + 14 + 312 / 3 * (CGFloat(index) + 0.5), y: panelOrigin.y + 142)
+        let x = panelOrigin.x + 66 + CGFloat(index) * 104
+        return CGPoint(x: x, y: panelOrigin.y + 142)
     }
 
     private func play() async {
