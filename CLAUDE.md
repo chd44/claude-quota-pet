@@ -11,7 +11,8 @@ swift build
 make check                    # debug 自检 + swift test + shell 集成测试 + 历史代码隔离检查，不加 -c release
 make app                      # 仅构建 bundle
 make dump                     # 只列官方入口
-make demo                     # 合成额度与动态宠物演示
+make demo                     # 合成额度与动态宠物演示（旧界面）
+make demo-panel               # 正常模式新界面的假数据演示；make demo-video 录成视频
 make relay-previews           # 合成接力预览
 ```
 
