@@ -36,6 +36,14 @@ final class PanelDemo: ObservableObject {
     @Published private(set) var pressed = false
 
     private let start = Date()
+    /// 菜单栏的时钟：和面板里「几点重置」用同一个现在，不然会穿帮
+    @Published private(set) var clock = ""
+    private static let clockFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "HH:mm"
+        return format
+    }()
     private var window: NSWindow?
     private var recorder: PanelDemoRecorder?
 
@@ -49,7 +57,7 @@ final class PanelDemo: ObservableObject {
         state.onHeightChange = { [weak self] height in
             DispatchQueue.main.async { withAnimation(.easeOut(duration: 0.32)) { self?.panelHeight = height } }
         }
-        state.reading = OfficialPreviews.sampleReading(now: start)
+        state.reading = Self.agy(now: start)
         let week = start.addingTimeInterval(633_600)
         state.codexResets = CodexResetState(cached: CodexResetCredits(availableCount: 2, expirations: [week, week.addingTimeInterval(432_000)],
                                                                       checkedAt: start.addingTimeInterval(-60)), now: start)
@@ -67,6 +75,17 @@ final class PanelDemo: ObservableObject {
         var history: [ClaudeUsageReading] = []
         if let before = step.halfHourAgo { history.append(reading(before, ago: 1800)) }
         return reading(step.used, ago: 5).snapshot(now: now, history: history)
+    }
+
+    /// 合成的 agy 读数：剩余取整数，免得「已用」和「剩余」各自进位后加起来是 101%
+    static func agy(now: Date) -> AgyQuotaReading {
+        let sample = OfficialPreviews.sampleReading(now: now)
+        let windows = sample.windows.map {
+            AgyQuotaReading.Window(group: $0.group, window: $0.window, remainingPercent: $0.remainingPercent.rounded(.down), resetsAt: $0.resetsAt)
+        }
+        return AgyQuotaReading(status: sample.status, remainingPercent: sample.remainingPercent, groupName: sample.groupName,
+                               checkedAt: now, message: "", groupTitle: sample.groupTitle, windowTitle: sample.windowTitle,
+                               resetsAt: sample.resetsAt, windows: windows)
     }
 
     private func apply(_ step: Step) {
@@ -89,6 +108,7 @@ final class PanelDemo: ObservableObject {
     /// 菜单栏那一小块：和 OfficialMenuController.updateImage 同一套排版和颜色
     private func updateMenuBar() {
         let now = Date(), choice = settings.officialPetChoice, entry = choice.entry
+        clock = Self.clockFormat.string(from: now)
         let snapshot = state.usage.first { $0.provider == (entry == .claude ? .claude : .codex) }
         let mood = OfficialOverviewView.artMood(entry: entry, snapshot: entry == .antigravity ? nil : snapshot,
                                                 agyReading: state.reading, agyHistory: [], refreshing: false, now: now)
@@ -216,7 +236,7 @@ private struct PanelDemoStage: View {
                     .background(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(demo.open ? 0.12 : 0)))
                 Image(systemName: "wifi")
                 Image(systemName: "battery.75percent")
-                Text(verbatim: "14:20").monospacedDigit()
+                Text(verbatim: demo.clock).monospacedDigit()
             }
             .font(.system(size: 13, weight: .medium))
             .padding(.trailing, 14)

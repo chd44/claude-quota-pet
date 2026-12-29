@@ -27,7 +27,7 @@ demo-panel:
 
 # 把新界面的演示录成中英文两段视频到 build/demo（假数据，只录自己的窗口）
 demo-video:
-	swift build -c release
+	swift build -c release --product QuotaPet
 	"$$(swift build -c release --show-bin-path)/QuotaPet" --record-panel-demo build/demo/panel-zh.mp4 --demo-language zh-Hans
 	"$$(swift build -c release --show-bin-path)/QuotaPet" --record-panel-demo build/demo/panel-en.mp4 --demo-language en
 
