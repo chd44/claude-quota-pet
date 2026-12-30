@@ -102,6 +102,7 @@ make check
 make app       # 生成 build/QuotaPet.app
 make dump      # 只列官方入口，不读取真实额度
 make demo      # 合成数据演示，不代表当前账户
+make demo-panel  # 新界面的假数据演示；make demo-video 录成视频
 make relay-previews  # 合成数据接力预览
 ```
 
