@@ -353,11 +353,11 @@
 
   // 第 2 话
   async function drawWho(who, first) {
-    const [p, m, pct, h, t, d] = WHO[who];
+    const [p, m, pct, h, t, d] = WHO[who], lang = en;
     $('three').dataset.who = who;
     $$('.tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.who === who));
     const shot = `img/panel-${who}${en ? '-en' : ''}.webp`;
-    if (!first) { await Promise.all([src(p, m), sm(p, m), shot].map(ready)); if ($('three').dataset.who !== who) return; }
+    if (!first) { await Promise.all([src(p, m), sm(p, m), shot].map(ready)); if ($('three').dataset.who !== who || lang !== en) return; } // 等图时换了页签或语言，这次作废
     $('whoPet').src = src(p, m); $('whoPet').alt = nameOf(p);
     $('whoTray').src = sm(p, m); $('whoPct').textContent = pct;
     $('whoShot').height = h; $('whoShot').src = shot;
