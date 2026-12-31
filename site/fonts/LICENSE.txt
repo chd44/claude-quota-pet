@@ -1,0 +1,2 @@
+heavy.woff2: subset of Noto Sans SC Black. bangers.woff2: Bangers (Latin).
+Both licensed under the SIL Open Font License, Version 1.1: http://scripts.sil.org/OFL
