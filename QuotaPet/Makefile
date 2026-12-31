@@ -1,4 +1,4 @@
-.PHONY: app run demo demo-panel demo-video dump check previews relay-previews install release clean
+.PHONY: app run demo dump check previews relay-previews install release clean
 
 APP := build/QuotaPet.app
 
@@ -20,16 +20,6 @@ run: app
 demo: app
 	@$(QUIT)
 	$(call OPEN,$(APP),--args --demo)
-
-# 正常模式新界面的演示：假数据，单独一个小窗口，不影响正在运行的 QuotaPet
-demo-panel:
-	swift run -c release QuotaPet --demo-panel
-
-# 把新界面的演示录成中英文两段视频到 build/demo（假数据，只录自己的窗口）
-demo-video:
-	swift build -c release --product QuotaPet
-	"$$(swift build -c release --show-bin-path)/QuotaPet" --record-panel-demo build/demo/panel-zh.mp4 --demo-language zh-Hans
-	"$$(swift build -c release --show-bin-path)/QuotaPet" --record-panel-demo build/demo/panel-en.mp4 --demo-language en
 
 # 列出三家官方查看入口
 dump:

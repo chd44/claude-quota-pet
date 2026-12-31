@@ -102,7 +102,6 @@ make check
 make app       # build/QuotaPet.app
 make dump      # official destinations only; no real usage reads
 make demo      # synthetic data, not your account
-make demo-panel  # the new panel with sample data; make demo-video records it
 make relay-previews  # synthetic relay previews
 ```
 

@@ -36,7 +36,7 @@ Claude 的额度来自官方 Claude Code CLI 的 `/usage`。QuotaPet 优先查�
 - agy：[官方 `/usage` 文档](https://antigravity.google/docs/cli/commands/usage)，装有官方桌面 App 时也可以打开它的设置查看额度。启动后及之后每 12 分钟通过官方 CLI 交互式 `/usage` 获取读数（和 Claude 共用 `CLIQuotaMonitor` 调度）。
 - Claude：`ClaudeQuotaProbe` 在伪终端里运行官方 Claude Code CLI（固定位置：`~/.local/bin/claude` 等，或桌面端自带且带 `.verified` 的最新版本），用 `VirtualTerminal` 还原屏幕，只在认得的画面上按键（主题、安全须知、只对专用空目录的信任框），读到「Refreshing」消失后的最终面板再由 `ClaudeUsageParser` 解析。agy 和 Claude 共用 `CLIQuotaMonitor` 调度。Codex：`UsageStore` 只跑 `CodexProvider`。不放旧 `ClaudeProvider`，不读 Claude Code 对话日志、不做实时估算，也不接额度提醒。
 - `--dump` 只输出入口；`--probe-cli` 拒绝执行。不要为兼容旧参数恢复额度查询。
-- `--demo`、`--demo-panel`、`--record-panel-demo`、relay previews、`--render-official-previews` 使用合成数据；`--demo` 是旧界面，`--demo-panel` 是正常模式现在的界面。旧的估算、命令行补查和提醒逻辑只供自检与演示。
+- `--demo`、relay previews、`--render-official-previews` 使用合成数据。旧的估算、命令行补查和提醒逻辑只供自检与演示。
 
 「5 小时」不是跨账户不变量。套餐规则及是否存在该窗口以各家官方账户界面为准。agy 使用官方交互式 `/usage`；不得回退为模型提示、CLI 消耗请求、本机日志、第三方中间层或私有端点。
 
@@ -94,8 +94,6 @@ make check
 make app
 make dump
 make demo
-make demo-panel  # 正常模式新界面的假数据演示
-make demo-video  # 把它录成中英文视频到 build/demo
 make relay-previews
 ```
 
