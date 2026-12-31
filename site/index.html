@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>QuotaPet：住在 macOS 菜单栏的额度小宠物</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="QuotaPet 是住在 macOS 菜单栏的额度小宠物，替你盯着 Claude、Codex、agy 还剩多少额度。免费开源。">
+<meta property="og:title" content="QuotaPet：额度还剩多少，看她脸色">
+<meta property="og:description" content="住在 macOS 菜单栏的额度小宠物。Claude、Codex、agy 三家额度一眼看清，免费开源。">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="QuotaPet">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:url" content="https://chd44.github.io/claude-quota-pet/">
+<meta property="og:image" content="https://chd44.github.io/claude-quota-pet/img/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="橙发少女在笑，旁边写着：额度还剩多少，看她脸色">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://chd44.github.io/claude-quota-pet/">
+<link rel="icon" href="img/icon.png">
+<link rel="preload" href="fonts/heavy.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main" data-en="Skip to content">跳到正文</a>
+<header class="bar">
+  <a class="logo" href="#top">QuotaPet</a>
+  <nav aria-label="主导航" data-en-label="Main">
+    <a href="#day" data-en="One day">一天的额度</a><a href="#three" data-en="Three services">三家面板</a><a href="#cast" data-en="The cast">登场人物</a><a href="#oath" data-en="Privacy">隐私</a><a href="#install" data-en="Install">安装</a>
+  </nav>
+  <button class="lang" id="lang" type="button" lang="en" aria-label="EN: switch to English">EN</button>
+  <a class="gh" href="https://github.com/chd44/claude-quota-pet">GitHub</a>
+  <a class="dl" href="https://github.com/chd44/claude-quota-pet/releases/latest" data-en="Download">下载</a>
+  <button class="tray" id="tray" type="button" aria-expanded="false" aria-controls="mini"><i><img id="trayPet" src="pets/classic/s/energetic.webp" alt=""></i><b id="trayNum">42%</b><span class="sr" data-en="used of this page’s quota">，这一页的额度</span></button>
+</header>
+
+<!-- 这一页自己的额度：点右上角展开 -->
+<aside class="mini" id="mini" hidden aria-label="这一页的额度" data-en-label="This page’s quota">
+  <div class="mini-h"><i><img id="miniPet" src="pets/classic/s/energetic.webp" alt=""></i><div><p><b data-en="This page">这一页</b><em id="miniMood"></em></p><p id="miniSay"></p></div></div>
+  <div class="mini-c"><p><span data-en="Page quota">本页额度</span><b id="miniNum"></b></p><span class="track"><s id="miniBar"></s></span><small id="miniRate"></small></div>
+  <div class="mini-c"><p><span data-en="Moods seen">见过的状态</span><b id="miniSeen"></b></p><a href="#album" data-en="See which are missing">看看还差哪些</a></div>
+  <p class="mini-f" data-en="Just for fun. It has nothing to do with your real quota.">闹着玩的，和你的真实额度没关系。</p>
+  <button class="mini-b" id="play" type="button"></button>
+</aside>
+<!-- 她从菜单栏倒挂下来说句话 -->
+<div class="peek" id="peek" aria-hidden="true"><p class="bub" id="peekSay"></p><span><img id="peekPet" src="pets/classic/s/energetic.webp" width="480" height="480" alt=""></span></div>
+
+<main id="main">
+<!-- 封面 -->
+<section class="cover" id="top" data-mood="energetic">
+  <div class="pn splash">
+    <div class="fr"><u class="speed"></u><u class="tone"></u></div>
+    <div class="art"><button id="pet" type="button" aria-label="戳一下她" data-en-label="Poke her"><img id="petImg" src="pets/classic/energetic.webp" width="1000" height="1000" alt="橙发少女，元气满满" fetchpriority="high"></button></div>
+    <p class="used"><span data-en="Used">已用</span><b id="num">42</b><em>%</em></p>
+    <p class="sfx" id="sfx" aria-hidden="true" data-en="GO!">冲！</p>
+    <p class="bub" id="say" aria-live="polite">额度多着呢，放心用！</p>
+  </div>
+  <div class="pn title">
+    <div class="fr"></div>
+    <p class="cap" data-en="A quota pet for your macOS menu bar">住在 macOS 菜单栏的额度小宠物</p>
+    <h1 data-en="How much quota is left?<br>Just look at <em>her face</em>">额度还剩多少，<br>看她<em>脸色</em></h1>
+    <p data-en="She keeps an eye on your Claude, Codex and agy quotas. Happy when there’s plenty, in tears when it’s nearly gone, asleep until it resets.">Claude、Codex、agy 三家的额度，她都替你盯着。额度多她就开心，快用完了会哭，用完就睡到重置。</p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/chd44/claude-quota-pet/releases/latest" data-en="Download for macOS">下载 macOS 版</a>
+      <a class="btn alt" href="https://github.com/chd44/claude-quota-pet" data-en="View source">看源码</a>
+    </div>
+    <p class="small" data-en="macOS 14 or later, about 17 MB, free and open source. <a href=&quot;#install&quot;>First launch needs a one-time approval</a>">macOS 14 及以上，约 17 MB，免费开源。<a href="#install">第一次打开要手动放行一次</a></p>
+  </div>
+  <div class="pn live">
+    <div class="fr"><u class="tone"></u></div>
+    <p class="cap" data-en="Roughly what your menu bar shows">装好后，菜单栏里大概这样</p>
+    <div class="mb"><i><img id="liveTray" src="pets/classic/s/energetic.webp" alt=""></i><b id="liveNum">42%</b><span data-en="Tue 14:20">周二 14:20</span></div>
+    <a class="pop" href="#three">
+      <i><img id="livePet" src="pets/classic/s/energetic.webp" alt=""></i>
+      <span class="nm2"><b id="liveWho">Claude</b><em id="liveMood">元气满满</em></span>
+      <span class="lab"><span data-en="5-hour session">5 小时会话</span><b id="liveBig">42%</b></span>
+      <span class="track"><s id="liveBar"></s></span>
+      <span class="sr" data-en="See the full panels for all three services">看三家的完整额度面板</span>
+    </a>
+  </div>
+  <div class="pn eye e1"><div class="fr"><u class="speed"></u><img id="eye1" src="pets/dragon/energetic.webp" alt=""></div><span class="tag">Codex</span></div>
+  <div class="pn eye e2"><div class="fr"><u class="speed"></u><img id="eye2" src="pets/prism/energetic.webp" alt=""></div><span class="tag">agy</span></div>
+  <div class="pn dial">
+    <div class="fr"></div>
+    <label for="quota" id="dial">这一页也有额度，<br>拖到底试试</label>
+    <input id="quota" type="range" min="0" max="100" value="42">
+    <button class="btn" id="reset" type="button" data-en="Reset quota">重置额度</button>
+  </div>
+</section>
+
+<!-- 第 1 话 -->
+<section class="day" id="day">
+  <div class="wrap">
+    <header class="hd"><b data-en="Chapter 1">第 1 话</b><h2 data-en="Where a day’s quota goes"><span class="nb">一天的额度，</span><span class="nb">是这样没的</span></h2></header>
+    <div class="page">
+      <article class="pn p1" style="--c:#ffe14d"><div class="fr"><u class="speed"></u><u class="tone"></u><img src="pets/classic/energetic.webp" loading="lazy" alt="元气满满的橙发少女" data-en-alt="Orange-haired girl, cheerful"></div>
+        <p class="cap" data-en="9:00, fresh quota">早上 9:00，额度刚重置</p><p class="pct">12%</p><p class="bub" data-en="Plenty of quota left, go for it!">额度多着呢，放心用！</p></article>
+      <article class="pn p2" style="--c:#16141f"><div class="fr"></div>
+        <p class="cap" data-en="You">你</p>
+        <div class="term"><pre data-en="&gt; refactor the whole project
+&gt; add dark mode while you’re there
+&gt; and a full test suite
+&gt; oh, rewrite it all in Swift
+&gt; wait, change it back">&gt; 帮我把整个项目重构一下
+&gt; 顺便加个暗色模式
+&gt; 再补一套测试
+&gt; 对了，全部改成 Swift
+&gt; 等等，还是改回来吧</pre>
+        <form id="ask"><span aria-hidden="true">&gt;</span><input id="askIn" type="text" maxlength="80" autocomplete="off" enterkeyhint="send" aria-label="你也打一句" data-en-label="Type a line yourself"></form></div><p class="sfx" aria-hidden="true" data-en="CLACK!">哒哒哒</p></article>
+      <article class="pn p3" style="--c:#8fd3ff"><div class="fr"><u class="tone"></u><img src="pets/classic/normal.webp" loading="lazy" alt="平静的橙发少女" data-en-alt="Orange-haired girl, calm"></div>
+        <p class="pct">53%</p><p class="bub" data-en="Half gone, pace yourself~"><span class="nb">用掉一半了，</span><span class="nb">稳着点～</span></p></article>
+      <article class="pn p4" style="--c:#fff3b8"><div class="fr"><u class="speed"></u><img src="pets/classic/nervous.webp" loading="lazy" alt="紧张的眼睛特写" data-en-alt="Close-up of nervous eyes"></div>
+        <p class="pct">69%</p><p class="bub" data-en="That’s 34% an hour…"><span class="nb">照这样一小时</span><span class="nb">要烧 34%…</span></p></article>
+      <article class="pn p5" style="--c:#ff9a2e"><div class="fr"><u class="tone"></u><img src="pets/classic/tired.webp" loading="lazy" alt="冒汗的橙发少女" data-en-alt="Orange-haired girl, sweating"></div>
+        <p class="pct">79%</p><p class="bub" data-en="Easy there, I’m starting to sweat…"><span class="nb">省着点用吧，</span><span class="nb">我在冒汗了…</span></p></article>
+      <article class="pn p6" style="--c:#ff3b3b"><div class="fr"><u class="speed"></u><img src="pets/classic/exhausted.webp" loading="lazy" alt="大哭的橙发少女" data-en-alt="Orange-haired girl, crying"></div>
+        <p class="cap" data-en="17:36">下午 5:36</p><p class="sfx" aria-hidden="true" data-en="RUNNING<br>DRY!!">见底<br>了!!</p><p class="pct">96%</p><p class="bub" data-en="We’re about to run dry!!">马上就要见底了！！</p></article>
+      <article class="pn p7" style="--c:#2b2350"><div class="fr"><u class="tone"></u><img src="pets/classic/sleeping.webp" loading="lazy" alt="睡着的橙发少女" data-en-alt="Orange-haired girl, asleep"></div>
+        <p class="cap" data-en="17:38">下午 5:38</p><p class="sfx" aria-hidden="true">zzz</p><p class="bub" data-en="All used up, wake me when it’s back zzz"><span class="nb">额度用完啦，</span><span class="nb">等我睡醒 zzz</span></p></article>
+      <article class="pn p8" style="--c:#ffb0cc"><div class="fr"><u class="rays"></u><u class="tone"></u><img src="pets/classic/revived.webp" loading="lazy" alt="复活后大笑的橙发少女" data-en-alt="Orange-haired girl, laughing again"></div>
+        <p class="cap" data-en="19:23, quota resets">晚上 7:23，额度重置</p><p class="sfx" aria-hidden="true" data-en="BACK!">复活！</p><p class="bub" data-en="Fully recharged!">满血复活！</p></article>
+    </div>
+    <p class="narr" data-en="Her face follows the official numbers. No page to open: one glance at the menu bar tells you whether you can ask one more thing.">她的表情跟着官方读数走。你不用打开任何页面，瞄一眼菜单栏，就知道还能不能再问一句。</p>
+  </div>
+</section>
+
+<!-- 番外 -->
+<section class="live-demo" id="demo">
+  <div class="wrap reel">
+    <div class="film"><video id="film" data-src="img/demo-zh.mp4" data-src-en="img/demo-en.mp4" poster="img/demo-zh.webp" width="840" height="1280" muted loop playsinline controls preload="none" aria-label="QuotaPet 实机演示" data-en-label="QuotaPet running on a Mac"></video></div>
+    <div class="told">
+      <header class="hd"><b data-en="Bonus">番外</b><h2 data-en="This one isn’t drawn. It’s running."><span class="nb">这段不是画的，</span><span class="nb">是真的在跑</span></h2></header>
+      <ol>
+        <li><b data-en="Click her in the menu bar and the panel opens"><span class="nb">在菜单栏</span><span class="nb">点她一下，</span><span class="nb">面板就弹出来</span></b><span data-en="How much each service has used and when it resets.">三家各用了多少、几点重置，都在里面。</span></li>
+        <li><b data-en="Quota climbs, her face changes"><span class="nb">额度往上走，</span><span class="nb">她的脸跟着变</span></b><span data-en="At a fast pace she tells you roughly when it will run out.">用得太快时，她会告诉你大概几点用完。</span></li>
+        <li><b data-en="Click a tab to see another service"><span class="nb">点一下页签，</span><span class="nb">换一家看</span></b><span data-en="The panel and the pet in the menu bar switch together.">面板和菜单栏里的宠物会一起换。</span></li>
+      </ol>
+      <p class="note" data-en="Recorded in the real app interface on a Mac, with sample numbers and sped-up time. The Claude and Codex pets were swapped in afterwards.">在 Mac 上用 App 的真实界面录制。额度是假数据，时间加快了，Claude 和 Codex 的角色是后期换上的。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 第 2 话 -->
+<section class="three" id="three" data-who="claude">
+  <div class="wrap">
+    <header class="hd"><b data-en="Chapter 2">第 2 话</b><h2 data-en="She watches whichever one you’re using"><span class="nb">你在用哪家，</span><span class="nb">她就看着哪家</span></h2></header>
+    <div class="tabs" role="group" aria-label="选择服务" data-en-label="Choose a service">
+      <button type="button" data-who="claude" aria-pressed="true"><b>Claude</b><span data-en="Send a prompt in Claude Code">在 Claude Code 里提问</span></button>
+      <button type="button" data-who="codex" aria-pressed="false"><b>Codex</b><span data-en="Start a Codex turn">开始一轮 Codex</span></button>
+      <button type="button" data-who="agy" aria-pressed="false"><b>agy</b><span data-en="Message agy">给 agy 发消息</span></button>
+    </div>
+    <div class="pn stage">
+      <div class="fr"><u class="speed"></u><u class="tone"></u></div>
+      <div class="mbar" aria-hidden="true"><span data-en="Terminal">终端</span><span>Shell</span><span data-en="Edit">编辑</span><span data-en="View">显示</span><i><img id="whoTray" src="pets/classic/s/nervous.webp" alt=""></i><b id="whoPct">66%</b></div>
+      <div class="art"><img id="whoPet" src="pets/classic/nervous.webp" width="1000" height="1000" loading="lazy" alt="橙发少女"></div>
+      <p class="sfx" id="cut" aria-hidden="true" data-en="SWAP!">切！</p>
+      <img class="shot" id="whoShot" src="img/panel-claude.webp" width="674" height="870" loading="lazy" alt="Claude 额度面板">
+      <div class="facts"><h3 id="whoT"></h3><p id="whoP"></p></div>
+    </div>
+    <p class="note" data-en="The numbers in the panels are demo data. If you’d rather she didn’t switch by herself, turn it off in Settings.">面板里的数字是演示数据。不想让她自己切换，可以在设置里关掉。</p>
+  </div>
+</section>
+
+<!-- 登场人物 -->
+<section class="cast" id="cast">
+  <div class="wrap">
+    <header class="hd"><b data-en="The cast">登场人物</b><h2 data-en="Eleven of them. <span class=&quot;nb&quot;>Pick one to move in</span>">十一位，<span class="nb">选一位住进菜单栏</span></h2></header>
+  </div>
+  <div class="wall" id="wall" role="group" aria-label="选择形象" data-en-label="Choose a pet"></div>
+  <div class="wrap">
+    <div class="who" id="album"><h3><span id="castName">经典</span><span data-en=": twelve moods">的十二种状态</span></h3><p data-en="Your pick moves to the cover and the top right corner straight away. In the app you can also use your own picture.">选中的她会马上搬到封面和右上角。装好以后，也能用你自己的图片当宠物。</p></div>
+    <div class="album"><p><span data-en="Moods you’ve seen here">你在这一页见过</span><b id="seenNum"></b></p><p data-en="The black ones haven’t shown up yet. Follow the hints and draw them out.">涂黑的还没出现过，照着提示把她逗出来。</p><button class="btn alt" id="showAll" type="button" data-en="Just show them all">直接全部翻开</button></div>
+    <ol class="moods" id="moods"></ol>
+    <p class="note" data-en="The three agy pets are inspired by ZipZipPipe’s Gemini catgirl. <a href=&quot;https://www.bilibili.com/opus/1233069202138464289&quot;>See the original design</a>.">agy 的三款形象参考了 ZipZipPipe 的「Gemini 娘」，<a href="https://www.bilibili.com/opus/1233069202138464289">查看角色原设</a>。</p>
+  </div>
+</section>
+
+<!-- 第 3 话 -->
+<section class="oath" id="oath">
+  <div class="wrap">
+    <header class="hd"><b data-en="Chapter 3">第 3 话</b><h2 data-en="She never reads what you write"><span class="nb">你写了什么，</span><span class="nb">她没看</span></h2></header>
+    <div class="duo">
+      <div class="pn shy" style="--c:#c9b8ff"><div class="fr"><u class="tone"></u><img src="pets/classic/resting.webp" loading="lazy" alt="闭着眼睛的橙发少女" data-en-alt="Orange-haired girl with her eyes closed"></div>
+        <p class="sfx" aria-hidden="true" data-en="EYES SHUT">闭眼</p><p class="bub" data-en="I only look at quota,<br>nothing else">我只看额度，<br>别的没看哦</p></div>
+      <div class="paper">
+        <h3 data-en="The oath">誓约书</h3>
+        <ol>
+          <li data-en="<b>Never reads your credentials</b>Claude and agy quotas come from each official CLI’s <code>/usage</code>. Codex quotas are the numbers its server writes to local logs."><b>不读登录凭据</b>Claude 和 agy 的额度来自官方 CLI 的 <code>/usage</code>，Codex 的额度取自本机日志里服务器返回的数字。</li>
+          <li data-en="<b>Keeps no conversations</b>To tell which service you’re using, she takes only file times and sizes for Claude, the source, type and time of each record for agy, and the event type, time and quota fields for Codex."><b>不留对话内容</b>判断你在用哪家时，Claude 只看文件的写入时间和大小，agy 只取记录的来源、类型和时间，Codex 只取事件类型、时间和额度字段。</li>
+          <li data-en="<b>Sends nothing to a model</b>Checking quota costs no quota and calls no private endpoints. No estimates, no guessing your plan."><b>不给模型发请求</b>查额度不花额度，也不调用私有接口。不估算，不猜你的套餐。</li>
+          <li data-en="<b>Goes online only to check for updates</b>She asks GitHub once a day and sends nothing about your Mac. Codex resets are looked up hourly by the official CLI. You can turn both off."><b>联网只为查新版本</b>每天问一次 GitHub，不带本机信息。Codex 重置卡由官方 CLI 每小时查一次。两项都能关。</li>
+        </ol>
+        <p class="sign" data-en="It’s all open source. <a href=&quot;https://github.com/chd44/claude-quota-pet&quot;>Check for yourself</a>">代码全部开源，<a href="https://github.com/chd44/claude-quota-pet">欢迎核对</a></p>
+        <span class="stamp" aria-hidden="true" data-en="OFFICIAL<br>NUMBERS">官方<br>读数</span>
+      </div>
+    </div>
+    <div class="log">
+      <div class="log-t"><h3 data-en="Here’s what she noted about you">这一页，她记了你什么</h3>
+        <p data-en="The time and the kind of thing, never the content. The app tells which service you’re using the same way. This list lives in your browser and is gone when you close the page.">只有时间和做了什么，没有内容。App 判断你在用哪家，也是这个办法。这张表只在你的浏览器里，关掉页面就没了。</p></div>
+      <table><thead><tr><th data-en="Time">时间</th><th data-en="What happened">做了什么</th><th data-en="Content">内容</th></tr></thead><tbody id="logRows"></tbody></table>
+    </div>
+  </div>
+</section>
+
+<!-- 安装 -->
+<section class="install" id="install">
+  <div class="wrap">
+    <header class="hd"><b data-en="Extra">附录</b><h2 data-en="Installed in three panels">三格漫画教你装好</h2></header>
+    <ol class="steps">
+      <li class="pn" style="--c:#ffe14d"><div class="fr"><u class="speed"></u></div>
+        <div class="draw d1" aria-hidden="true"><img src="img/icon.png" alt=""><svg viewBox="0 0 90 50"><path d="M4 30C24 4 52 4 72 24M72 24l-18-2M72 24l2-19"/></svg><span data-en="Applications">应用程序</span></div>
+        <h3 data-en="1. Drag it in">1. 拖进去</h3><p data-en="Download the zip, unzip it and drag QuotaPet.app into Applications.">下载 zip，解压，把 QuotaPet.app 拖进「应用程序」。</p></li>
+      <li class="pn" style="--c:#8fd3ff"><div class="fr"><u class="tone"></u></div>
+        <div class="draw d2" aria-hidden="true"><p data-en="“QuotaPet” Not Opened">已阻止打开“QuotaPet”</p><span data-en="Open Anyway">仍要打开</span><svg viewBox="0 0 24 30"><path d="M3 2v21l6-5 4 9 5-2-4-9h8z"/></svg></div>
+        <h3 data-en="2. Let it through once">2. 放行一次</h3><p data-en="The app isn’t notarized by Apple, so macOS blocks it the first time. Go to System Settings → Privacy &amp; Security and click Open Anyway near the bottom.">这个 App 没有经过 Apple 公证，第一次会被拦。去「系统设置 → 隐私与安全性」，在页面底部点「仍要打开」。</p></li>
+      <li class="pn" style="--c:#ffb0cc"><div class="fr"><u class="tone"></u></div>
+        <div class="draw d3" id="term3"><pre aria-hidden="true">$ claude
+$ codex
+$ agy</pre><button id="cli" type="button"></button></div>
+        <h3 data-en="3. Sign in to the CLI">3. 登录 CLI</h3><p data-en="Install and sign in to the official CLI of each service you want to see. The rest show as unknown, and the Claude and agy panels have an install guide.">想看哪家，就装好并登录哪家的官方 CLI。没装的显示「未知」，Claude 和 agy 的面板里有安装指引。</p></li>
+    </ol>
+    <div class="mail">
+      <div class="ask"><h3 data-en="Reader mail">读者来信</h3><img src="pets/dragon/confused.webp" width="800" height="800" loading="lazy" alt=""></div>
+      <div>
+        <details open><summary data-en="Why does it say “unknown”?">为什么显示「未知」？</summary><p data-en="Most likely that service’s official CLI isn’t installed or signed in. Follow the guide in the panel and she’ll pick it up without a relaunch. For agy, the Antigravity desktop app isn’t enough: you need its CLI too.">多半是那家的官方 CLI 没装好或没登录。照面板里的指引做完，她会自动读出来，不用重启。agy 只装 Antigravity 桌面端不够，要另装 CLI。</p></details>
+        <details><summary data-en="What if my account has no 5-hour limit?"><span class="nb">我的账户没有</span><span class="nb">五小时窗口</span><span class="nb">怎么办？</span></summary><p data-en="She shows whichever limits the service reports and never makes one up.">官方给了哪些窗口就显示哪些，不会凭空补一个。</p></details>
+        <details><summary data-en="Does it work behind a proxy?">上网要走代理，能用吗？</summary><p data-en="Yes. Turn on the secure web (HTTPS) proxy in macOS System Settings and the Claude quota check will use it. SOCKS and automatic configuration scripts aren’t supported.">可以。在 macOS 系统设置里打开「安全网页代理（HTTPS）」，查 Claude 额度时会用它。SOCKS 和自动配置脚本不支持。</p></details>
+        <details><summary data-en="How do I update?">怎么更新？</summary><p data-en="When a new version is out, an update button appears in the panel. One click downloads, verifies and installs it.">有新版本时，面板里会出现更新按钮，点一下就会下载、校验并替换。</p></details>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 完 -->
+<section class="fin">
+  <div class="fin-t"><p class="cap" data-en="And that’s today’s quota gone">看到这里，今天的额度也用完了</p><h2 data-en="To be continued">未完待续</h2>
+    <dl class="bill" id="bill"></dl>
+    <div class="cta"><a class="btn" href="https://github.com/chd44/claude-quota-pet/releases/latest" data-en="Download for macOS">下载 macOS 版</a><a class="btn alt" href="#top" id="wake" data-en="Reset and go back to the cover">重置额度，回到封面</a></div></div>
+  <div class="row" id="row"></div>
+</section>
+</main>
+<footer>
+  <nav aria-label="页脚" data-en-label="Footer"><a href="https://github.com/chd44/claude-quota-pet" data-en="Source on GitHub">GitHub 源码</a><a href="https://github.com/chd44/claude-quota-pet/releases" data-en="Release notes">更新记录</a><a href="https://github.com/chd44/claude-quota-pet/issues/new?template=feedback.yml" data-en="Send feedback">反馈问题</a><a href="https://github.com/chd44/claude-quota-pet/blob/main/LICENSE" data-en="MIT license">MIT 许可证</a><a href="https://linux.do/" data-en="Friends: LINUX DO">友链 LINUX DO</a></nav>
+  <p data-en="Not affiliated with Anthropic, OpenAI or Google.">本项目与 Anthropic、OpenAI、Google 均无隶属关系。</p>
+</footer>
+<!-- 额度见底：黑幕收到她脸上 -->
+<dialog class="iris" id="iris" aria-labelledby="irisT">
+  <i class="lid"></i><i class="sunny"></i>
+  <div class="iris-in">
+    <div class="hole"><img id="irisPet" src="pets/classic/sleeping.webp" loading="lazy" width="1000" height="1000" alt=""></div>
+    <p class="sfx" id="irisSfx" aria-hidden="true">zzz</p>
+    <h2 id="irisT" data-en="This page is out of quota">这一页的额度用完了</h2>
+    <p data-en="It’s like this for real, too: nothing to do but wait. With her around, at least you see it coming.">真用完的时候也是这样，只能干等。有她在，至少能早点看见。</p>
+    <p class="cd"><b id="irisNum">0:10</b><span data-en="until it resets">后重置</span></p>
+    <button class="btn" id="irisWake" type="button" data-en="Wake her now">现在就叫醒她</button>
+  </div>
+</dialog>
+<script src="main.js"></script>
+</body>
+</html>
